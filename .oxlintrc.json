@@ -1,0 +1,44 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["react", "typescript", "oxc"],
+  "rules": {
+    "react/rules-of-hooks": "error",
+    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+  },
+  "overrides": [
+    {
+      // The only data boundary is IGraphStore (docs/guides/contributing.md): outside src/store, no database,
+      // no browser storage, no Tauri calls to Rust, and of the store only its index and its interface.
+      "files": ["src/**/*.{ts,tsx}"],
+      "excludeFiles": ["src/store/**"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [
+            { "name": "@tauri-apps/api/core", "importNames": ["invoke", "Channel"], "message": "Only src/store and src/platform/files.ts call Rust." }
+          ],
+          "patterns": [
+            { "group": ["dexie", "dexie/*"], "message": "Only src/store touches the database: use IGraphStore." },
+            { "group": ["@tauri-apps/plugin-*"], "message": "Plugins are used from Rust, or from src/platform." },
+            // backup and folders are pure: they hold no storage.
+            { "group": ["**/store/**", "!**/store/interface", "!**/store/backup", "!**/store/folders"], "message": "Import from src/store or src/store/interface." }
+          ]
+        }],
+        "no-restricted-globals": ["error",
+          { "name": "localStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "name": "sessionStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "name": "indexedDB", "message": "Use IGraphStore." }
+        ],
+        "no-restricted-properties": ["error",
+          { "object": "window", "property": "localStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "object": "window", "property": "sessionStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "object": "window", "property": "indexedDB", "message": "Use IGraphStore." },
+          { "object": "window", "property": "__TAURI_INTERNALS__", "message": "Only src/store and src/platform/files.ts call Rust." },
+          { "object": "globalThis", "property": "localStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "object": "globalThis", "property": "sessionStorage", "message": "Use IGraphStore.getUiState / setUiState." },
+          { "object": "globalThis", "property": "indexedDB", "message": "Use IGraphStore." },
+          { "object": "globalThis", "property": "__TAURI_INTERNALS__", "message": "Only src/store and src/platform/files.ts call Rust." }
+        ]
+      }
+    }
+  ]
+}

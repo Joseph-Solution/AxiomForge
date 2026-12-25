@@ -1,0 +1,147 @@
+// Entity create, delete, pin, restore, and permanent purge actions with undo integration.
+
+import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import type { Entity, EntitySummary } from '../core/types';
+import type { TrashItem } from '../list/trash';
+import { clearedFor, type SearchOptions } from '../search/searchOptions';
+import { graphStore } from '../store';
+import { activatedStep, deletedStep, pinnedStep, quoted } from '../ui/entitySteps';
+import { UserNotice } from '../ui/notice';
+import { isRefusal, type RecordUndo, type UndoHistory } from '../ui/undoHistory';
+import type { CenterView } from '../ui/viewState';
+import { folderRefusal } from './useFolderActions';
+import type { Toast } from './useNotifications';
+
+interface EntityActionsOptions {
+  pendingSaved: () => Promise<boolean>;
+  history: UndoHistory;
+  offerUndo: RecordUndo;
+  selectedIdRef: RefObject<string | null>;
+  setSelectedEntity: (entity: Entity | null) => void;
+  setJustCreatedId: (id: string | null) => void;
+  setSearch: Dispatch<SetStateAction<SearchOptions>>;
+  setShowTrash: (show: boolean) => void;
+  setCenterView: (view: CenterView) => void;
+  setFolderOpen: (id: string, open: boolean) => void;
+  refresh: () => Promise<void>;
+  reportError: (error: unknown) => void;
+  showToast: (request: Omit<Toast, 'timer'>, seconds?: number) => void;
+  clearToast: () => void;
+}
+
+export function useEntityActions(options: EntityActionsOptions) {
+  const {
+    pendingSaved,
+    history,
+    offerUndo,
+    selectedIdRef,
+    setSelectedEntity,
+    setJustCreatedId,
+    setSearch,
+    setShowTrash,
+    setCenterView,
+    setFolderOpen,
+    refresh,
+    reportError,
+    showToast,
+    clearToast,
+  } = options;
+
+  const create = useCallback(
+    async (kind: 'note' | 'relation', folderId: string | null = null) => {
+      if (!(await pendingSaved())) return;
+      try {
+        // Filled in once the write says the id: an undo waits for the write, so it has it by then.
+        const ids: string[] = [];
+        const done = (async () => {
+          const entity = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote({ folderId }));
+          ids.push(entity.id);
+          return entity;
+        })();
+        history.record(activatedStep(graphStore, ids, { label: `New ${kind}`, what: `the new ${kind}` }), done);
+        const entity = await done;
+        if (folderId) setFolderOpen(folderId, true);
+        setSearch(clearedFor);
+        setShowTrash(false);
+        setCenterView('editor'); // a new entity is for typing into
+        setJustCreatedId(entity.id);
+        setSelectedEntity(await graphStore.getEntity(entity.id));
+        await refresh();
+      } catch (e) {
+        reportError(folderId ? folderRefusal(e, 'That folder') : e);
+      }
+    },
+    [history, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],
+  );
+
+  const remove = useCallback(
+    async (entity: Pick<EntitySummary, 'id' | 'name'>) => {
+      try {
+        const step = deletedStep(graphStore, [entity.id], { label: `Deleted ${quoted(entity.name)}`, what: `the delete of ${quoted(entity.name)}` });
+        const done = graphStore.deleteEntity(entity.id);
+        history.record(step, done);
+        await done;
+        if (selectedIdRef.current === entity.id) setSelectedEntity(null);
+        showToast({ message: step.label, step, offer: 'undo' });
+        await refresh();
+      } catch (e) {
+        reportError(e);
+      }
+    },
+    [history, refresh, reportError, selectedIdRef, setSelectedEntity, showToast],
+  );
+
+  const pin = useCallback(
+    async (entity: EntitySummary, pinned: boolean) => {
+      const unchanged = new Error('Already so');
+      try {
+        const done = graphStore.setPinned(entity.id, pinned).then((changed) => {
+          if (!changed) throw unchanged; // a second click before the list showed the first: no step to undo
+        });
+        offerUndo(pinnedStep(graphStore, entity.id, entity.name, pinned), done, { toast: true });
+        await done;
+      } catch (e) {
+        if (e === unchanged) return;
+        reportError(isRefusal(e) ? new UserNotice(`${quoted(entity.name)} was deleted in another window.`) : e);
+      }
+    },
+    [offerUndo, reportError],
+  );
+
+  const restore = useCallback(
+    async ({ entity, name }: TrashItem) => {
+      try {
+        const step = activatedStep(graphStore, [entity.id], { label: `Restored ${quoted(name)}`, what: `the restore of ${quoted(name)}` });
+        const done = graphStore.restoreEntity(entity.id).then(async () => {
+          // Still deleted: nothing changed, so there is nothing to undo (the step goes away).
+          if ((await graphStore.getEntity(entity.id))?.deletedAt != null) {
+            throw new UserNotice(`“${name}” links to a deleted note. It comes back when that note is restored.`);
+          }
+        });
+        history.record(step, done);
+        await done;
+      } catch (e) {
+        reportError(e);
+      }
+    },
+    [history, reportError],
+  );
+
+  const purge = useCallback(
+    async (ids: string[]) => {
+      // A save still pending for one of them would bring it back (SaveContentOptions.recreateAs).
+      if (!(await pendingSaved())) return;
+      try {
+        const purged = await graphStore.purgeEntities(ids);
+        // An undo that needs what is now gone can't be done.
+        history.forget([...ids, ...purged]);
+        clearToast();
+      } catch (e) {
+        reportError(e);
+      }
+    },
+    [clearToast, history, pendingSaved, reportError],
+  );
+
+  return { create, remove, pin, restore, purge };
+}

@@ -1,0 +1,502 @@
+// Center-pane whiteboard (T0.5): the default whiteboard's cards, hubs, and edges, and what a click,
+// a drag, a drop or a key does to them. Rendering rules: docs/architecture/canvas.md (pure model in
+// ./board.ts, drawn by ./BoardLayer.tsx). Coordinates live in view placements, never on entities.
+// Pan and zoom: ./useBoardViewport.ts.
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { getDisplayName } from '../core/tiptap';
+import type { Entity, ViewPlacement } from '../core/types';
+import type { RecordUndo } from '../ui/undoHistory';
+import { graphStore } from '../store';
+import { ContextMenu } from '../ui/ContextMenu';
+import { openingOf, type MenuOpening } from '../ui/menu';
+import { useGraphQuery } from '../ui/useGraphQuery';
+import { useLatest } from '../ui/useLatest';
+import { BoardLayer, type BoardActions } from './BoardLayer';
+import { CARD_H, CARD_W, buildBoard, edgeGeometry, moveNodes, ringAround, withHidden, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
+import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
+import { FarLayer } from './FarLayer';
+import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
+import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
+import { placementStep, type PlacementChange } from './placementSteps';
+import { useBoardViewport } from './useBoardViewport';
+import type { Viewport } from '../ui/viewState';
+import { drawnArea, visibleBoard } from './visibleBoard';
+
+const CANVAS_HINT = 'Drag notes from the list · Scroll to pan · Ctrl/⌘+scroll to zoom';
+
+interface WhiteboardProps {
+  /** The entity selected in the list (highlighted; offered for "+ Add to board"). */
+  selected: Entity | null;
+  /** The relation focused in the Inspector (highlighted). */
+  focusId: string | null;
+  /**
+   * Click on a card, or on a relation's hub, edge label, dot, or loop label: selects that entity,
+   * so the list, Inspector, and editor follow it, notes and relations alike.
+   */
+  onSelect: (id: string) => void;
+  /** Card double-click. */
+  onOpen: (id: string) => void;
+  /** Delete from a card's menu: to the Trash, as in the list. */
+  onDelete: (entity: { id: string; name: string }) => void;
+  onError: (error: unknown) => void;
+  onUndoable: RecordUndo;
+  /** To bring into the middle, once the board is loaded; added if it isn't on it. */
+  show: ShowRequest | null;
+}
+
+/** A position the board shows before the store confirms it. */
+interface Override extends Point {
+  /** Its save has committed: the next fresh data supersedes it, whatever it says. */
+  saved?: boolean;
+}
+
+interface Drag {
+  id: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  origin: Point;
+  moved: boolean;
+}
+
+/** A right-click menu (docs/architecture/menus.md). */
+interface BoardMenu {
+  /** What it is for, by its data-board-id; null: the board itself, at `at`. */
+  id: string | null;
+  at: Point;
+  opening: MenuOpening;
+  /** A pan or a zoom since would leave it pointing at the wrong place: it closes. */
+  viewport: Viewport;
+}
+
+const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
+
+export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, show }: WhiteboardProps) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError);
+  const data = useGraphQuery(viewId, loadDefaultBoard, onError);
+  /** Positions not yet confirmed by the store (dragging, or saved and awaiting reload). */
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, Override>>(new Map());
+  /** The card, label or loop that has the keyboard focus, or holds what has it. */
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const [menu, setMenu] = useState<BoardMenu | null>(null);
+  const latest = useLatest({ onError });
+
+  // When fresh data arrives, drop the overrides the store has caught up with: the same position,
+  // or a committed save (data loaded after it wins, even if something moved the node again).
+  // Adjusted during render, so the board never draws a stale position for a frame.
+  const [prunedFor, setPrunedFor] = useState(data);
+  if (data !== prunedFor) {
+    setPrunedFor(data);
+    if (data && overrides.size > 0) {
+      const stored = new Map(data.placements.map((p) => [p.entityId, p]));
+      const next = new Map(
+        [...overrides].filter(([id, pos]) => !pos.saved && (stored.get(id)?.x !== pos.x || stored.get(id)?.y !== pos.y)),
+      );
+      if (next.size !== overrides.size) setOverrides(next);
+    }
+  }
+
+  const dropOverride = useCallback((id: string, only?: Override) => {
+    setOverrides((current) => {
+      if (!current.has(id) || (only && current.get(id) !== only)) return current;
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  // Built when the data changes. A drag only moves nodes on it; an automatic hub being dragged is
+  // built once as if placed, which it will be.
+  const pinned = useMemo(() => {
+    const placed = new Set(data?.placements.map((p) => p.entityId));
+    return JSON.stringify([...overrides.keys()].filter((id) => !placed.has(id)));
+  }, [data, overrides]);
+  const built = useMemo(() => (data ? buildBoard(withPinned(data, JSON.parse(pinned) as string[])) : null), [data, pinned]);
+  const board = useMemo(() => built && moveNodes(built, overrides), [built, overrides]);
+  const nodesById = useMemo(() => new Map(board?.nodes.map((n) => [n.id, n]) ?? []), [board]);
+
+  // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
+  const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
+  const drawn = useMemo(() => {
+    if (!board) return null;
+    const keep = new Set(overrides.keys());
+    if (focusedId) keep.add(focusedId);
+    return visibleBoard(board, nodesById, { left, top, right, bottom }, keep);
+  }, [board, nodesById, left, top, right, bottom, overrides, focusedId]);
+
+  // A large board zoomed far out is painted (docs/architecture/canvas.md#zoomed-far-out). Only what is being used is
+  // an element over it: the piece under the pointer, the focused one, the dragged one and the one with the menu. So
+  // a click, a drag, a key or a menu is what it is on the elements.
+  const [canPaint, setCanPaint] = useState(true);
+  const cannotPaint = useCallback(() => setCanPaint(false), []);
+  const far = canPaint && board !== null && isFar(viewport.k, board);
+  const [pointedId, setPointedId] = useState<string | null>(null);
+  const menuId = menu?.id ?? null;
+  const elements = useMemo(() => {
+    if (!drawn || !far) return drawn;
+    return onlyPieces(drawn, new Set([...overrides.keys(), ...[pointedId, focusedId, menuId].filter((id) => id !== null)]));
+  }, [drawn, far, overrides, pointedId, focusedId, menuId]);
+
+  /**
+   * Every change to the board is one write and one undo step (docs/architecture/undo.md). A step
+   * whose result the user may not see (a card gone) shows a toast.
+   */
+  const place = useCallback(
+    (changes: PlacementChange[], text: { label: string; what: string }, { toast = false } = {}) => {
+      const written = graphStore.setPlacements(viewId!, changes);
+      onUndoable(placementStep(graphStore, viewId!, changes, written, text), written, { toast });
+      return written;
+    },
+    [viewId, onUndoable],
+  );
+  const save = useCallback(
+    (placement: ViewPlacement, text: { label: string; what: string }) =>
+      place([{ entityId: placement.entityId, placement }], text).catch(latest.current.onError),
+    [place, latest],
+  );
+
+  // ------------------------------------------------------------ nodes: drag, click
+  const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
+    element.setPointerCapture(event.pointerId);
+    drag.current = {
+      id: node.id,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      origin: { x: node.x, y: node.y },
+      moved: false,
+    };
+  };
+  const onNodeDown = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+    event.stopPropagation();
+    takeHold(event, node, event.currentTarget);
+  };
+  const onNodeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.pointerId !== event.pointerId) return;
+    const dx = (event.clientX - d.startX) / viewport.k;
+    const dy = (event.clientY - d.startY) / viewport.k;
+    if (!d.moved && Math.hypot(dx, dy) * viewport.k < 4) return;
+    d.moved = true;
+    setOverrides((current) => new Map(current).set(d.id, { x: d.origin.x + dx, y: d.origin.y + dy }));
+  };
+  const onNodeUp = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
+    const d = drag.current;
+    if (!d || d.pointerId !== event.pointerId) return;
+    drag.current = null;
+    if (!d.moved) return onSelect(node.id);
+    const x = Math.round(d.origin.x + (event.clientX - d.startX) / viewport.k);
+    const y = Math.round(d.origin.y + (event.clientY - d.startY) / viewport.k);
+    // Dragged back where it was: nothing to write, and no undo step that changes nothing.
+    if (node.placed && x === d.origin.x && y === d.origin.y) return dropOverride(node.id);
+    const pending: Override = { x, y };
+    setOverrides((current) => new Map(current).set(node.id, pending));
+    const stored = data?.placements.find((p) => p.entityId === node.id);
+    // Dragging an automatic hub pins it: from now on it has its own placement.
+    const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
+    place([{ entityId: node.id, placement }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
+      .then(
+        () =>
+          setOverrides((current) =>
+            current.get(node.id) === pending ? new Map(current).set(node.id, { ...pending, saved: true }) : current,
+          ),
+        (error: unknown) => {
+          dropOverride(node.id, pending); // back to where the store has it
+          latest.current.onError(error);
+        },
+      );
+  };
+  const onNodeCancel = (event: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.pointerId !== event.pointerId) return;
+    drag.current = null;
+    if (d.moved) dropOverride(d.id); // nothing was saved: back to the stored (or automatic) position
+  };
+
+  /**
+   * × / Delete: take a card or hub off the board (the entity itself is kept), with Undo. Undo puts
+   * back the placement as the store had it (pinned, or none for an automatic hub), even if a
+   * just-finished move hasn't reloaded yet.
+   */
+  const removeFromBoard = async (node: BoardNode) => {
+    if (!viewId) return;
+    const loaded = data?.placements.find((p) => p.entityId === node.id);
+    try {
+      if (node.hideOnRemove) {
+        // An N-ary relation would come straight back as an automatic hub: hide it on this board.
+        const placement: ViewPlacement = {
+          viewId,
+          entityId: node.id,
+          x: Math.round(node.x),
+          y: Math.round(node.y),
+          width: loaded?.width,
+          height: loaded?.height,
+          styleJson: withHidden(loaded?.styleJson, true),
+        };
+        const text = { label: `Hid “${node.label}” on the board`, what: `hiding “${node.label}”` };
+        await place([{ entityId: node.id, placement }], text, { toast: true });
+      } else {
+        if (!loaded) return;
+        const text = { label: `Removed “${node.label}” from the board`, what: `the removal of “${node.label}” from the board` };
+        await place([{ entityId: node.id, placement: null }], text, { toast: true });
+      }
+      dropOverride(node.id);
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const onNodeKey = (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'Enter') onSelect(node.id);
+    else if ((event.key === 'Delete' || event.key === 'Backspace') && (node.placed || node.hideOnRemove)) void removeFromBoard(node);
+  };
+
+  /** `+N hidden`: drop the hub's off-board members on a ring around it. */
+  const showHidden = (hub: BoardNode) => {
+    if (!viewId || !data) return;
+    const kinds = new Map<string, Entity['kind']>();
+    for (const { roles } of data.relations) for (const r of roles) if (r.target) kinds.set(r.targetId, r.target.kind);
+    const spots = ringAround(hub, hub.hidden.length); // card top-left corners
+    const placements = hub.hidden.map((id, i) =>
+      placementAt(viewId, { id, kind: kinds.get(id) ?? 'note' }, { x: spots[i].x + CARD_W / 2, y: spots[i].y + CARD_H / 2 }),
+    );
+    // An automatic hub is pinned where it is, so it doesn't jump to the new members' centroid.
+    if (!hub.placed) placements.push({ viewId, entityId: hub.id, x: Math.round(hub.x), y: Math.round(hub.y), styleJson: '{}' });
+    const text = { label: `Showed the hidden members of “${hub.label}”`, what: `showing the hidden members of “${hub.label}”` };
+    place(placements.map((p) => ({ entityId: p.entityId, placement: p })), text).catch(onError);
+  };
+
+  /** Show an upgraded 2-node link as a hub card at its label. */
+  const expand = (edge: BoardEdge, at: Point) => {
+    const text = { label: `Showed “${edge.label || 'the link'}” as a hub card`, what: `showing “${edge.label || 'the link'}” as a hub card` };
+    if (viewId) void save(placementAt(viewId, { id: edge.relationId, kind: 'relation' }, at), text);
+  };
+
+  // ------------------------------------------------------------ the pointer on a painted board
+  /** Where the pointer is over the board, on the page. */
+  const pointer = useRef<Point | null>(null);
+  const pointAt = () => {
+    const at = pointer.current;
+    setPointedId(far && drawn && at ? pieceAt(drawn, toWorld(at.x, at.y)) : null);
+  };
+  // A painted card can come under a pointer that rests, by an undo say, and the browser sends no move for it.
+  useLayoutEffect(() => {
+    if (!drag.current) pointAt();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when what is under the pointer can change
+  }, [far, drawn, viewport]);
+  const onPointerMoved = (event: PointerEvent) => {
+    pointer.current = { x: event.clientX, y: event.clientY };
+    if (event.buttons === 0) pointAt();
+  };
+  const onPointerLeft = () => {
+    pointer.current = null;
+    setPointedId(null);
+  };
+  /**
+   * A press on a painted piece with no element there yet: a finger, or a mouse pressed as soon as it is there. The
+   * element is made first, then pressed as any other.
+   */
+  const onPointerPressed = (event: PointerEvent) => {
+    if (!far || !drawn || event.button !== 0 || (event.target as HTMLElement).closest('[data-board-id]')) return;
+    const id = pieceAt(drawn, toWorld(event.clientX, event.clientY));
+    if (!id) return; // the bare board: a pan
+    event.stopPropagation();
+    pointer.current = { x: event.clientX, y: event.clientY };
+    event.preventDefault(); // the mouse events of this press would take the focus back to the board
+    flushSync(() => setPointedId(id));
+    const element = viewportRef.current!.querySelector<HTMLElement>(`[data-board-id="${CSS.escape(id)}"]`);
+    if (!element) return;
+    (element.matches('.edge-label') ? element.querySelector('button')! : element).focus({ preventScroll: true });
+    const node = nodesById.get(id);
+    if (node) takeHold(event, node, element);
+  };
+
+  // ------------------------------------------------------------ drop from the list
+  const onDragOver = (event: DragEvent) => {
+    if (!event.dataTransfer.types.includes(ENTITY_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const onDrop = (event: DragEvent) => {
+    const raw = event.dataTransfer.getData(ENTITY_DRAG_TYPE);
+    if (!raw || !viewId) return;
+    event.preventDefault();
+    try {
+      const dropped = JSON.parse(raw) as Pick<Entity, 'id' | 'kind'> & { name?: string };
+      // Dropping a node that is already on the board moves it (keeping its size and style).
+      const existing = data?.placements.find((p) => p.entityId === dropped.id);
+      if (overrides.has(dropped.id)) dropOverride(dropped.id);
+      const name = `“${dropped.name ?? nodesById.get(dropped.id)?.label ?? ''}”`;
+      const text = nodesById.get(dropped.id)?.placed
+        ? { label: `Moved ${name}`, what: `the move of ${name}` }
+        : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
+      void save(placementAt(viewId, dropped, toWorld(event.clientX, event.clientY), existing), text);
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const selectedOnBoard = selected ? nodesById.get(selected.id)?.placed === true : false;
+  const canAddSelected = selected && selected.deletedAt == null && !selectedOnBoard && viewId;
+  const addSelected = (at: Point) => {
+    if (!selected || !viewId) return;
+    const name = `“${getDisplayName(selected)}”`;
+    // One hidden on this board keeps its size and style, as when it is dropped.
+    const existing = data?.placements.find((p) => p.entityId === selected.id);
+    void save(placementAt(viewId, selected, at, existing), { label: `Added ${name} to the board`, what: `adding ${name} to the board` });
+  };
+
+  /** Show on the whiteboard, from the list (boardData.ts). What it adds is a change like any other, with its Undo. */
+  const showEntity = useLatest((request: ShowRequest) => {
+    const { at, placement, hidden } = showOnBoard(viewId!, request, data!, board!, center());
+    centerOn(at);
+    if (!placement) return;
+    const name = `“${request.name}”`;
+    const text = hidden ? { label: `Showed ${name} on the board`, what: `showing ${name} on the board` } : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
+    place([{ entityId: request.id, placement }], text, { toast: true }).catch(onError);
+  });
+  const loaded = board !== null && viewId !== null && size !== null;
+  useEffect(() => {
+    if (show && loaded) showEntity.current(show);
+  }, [show, loaded, showEntity]);
+
+  // ------------------------------------------------------------ right-click menus
+  const subject = menu && board && menu.viewport === viewport ? boardMenuSubject(menu.id, board) : null;
+  if (menu && !subject) setMenu(null); // closed for good: it must not open again if an undo brings the card back
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const nearMenu = useCallback(() => viewportRef.current, []);
+  const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    // A card or the board is being dragged with another button: that goes on, and nothing is asked.
+    if (drag.current || event.buttons & ~2) return;
+    const at = toWorld(event.clientX, event.clientY);
+    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn ? pieceAt(drawn, at) : null);
+    setMenu({ id, at, opening: openingOf(event), viewport });
+  };
+  const onNodeAction = (node: BoardNode, action: NodeAction) => {
+    if (action === 'open') onOpen(node.id);
+    else if (action === 'inspect') onSelect(node.id);
+    else if (action === 'show-hidden') showHidden(node);
+    else if (action === 'remove') void removeFromBoard(node);
+    else onDelete({ id: node.id, name: node.label });
+  };
+  const onLineAction = (line: BoardEdge | BoardLoop, action: LineAction) => {
+    if (action === 'open') onOpen(line.relationId);
+    else if (action === 'inspect') onSelect(line.relationId);
+    else if ('from' in line) expand(line, edgeGeometry(nodesById.get(line.from)!, nodesById.get(line.to)!, line.bend).mid);
+  };
+  const onSpaceAction = (action: SpaceAction) => {
+    if (action === 'add') addSelected(menu!.at);
+    else if (action === 'fit') fit(board?.nodes ?? []);
+    else resetZoom();
+  };
+
+  // The same functions for as long as the board shows, so drawing a card again is never their doing.
+  const handlers = useLatest<BoardActions>({
+    select: onSelect,
+    open: onOpen,
+    nodeDown: onNodeDown,
+    nodeMove: onNodeMove,
+    nodeUp: onNodeUp,
+    nodeCancel: onNodeCancel,
+    nodeKey: onNodeKey,
+    remove: (node) => void removeFromBoard(node),
+    showHidden,
+    expand,
+  });
+  const actions = useMemo<BoardActions>(
+    () => ({
+      select: (id) => handlers.current.select(id),
+      open: (id) => handlers.current.open(id),
+      nodeDown: (event, node) => handlers.current.nodeDown(event, node),
+      nodeMove: (event) => handlers.current.nodeMove(event),
+      nodeUp: (event, node) => handlers.current.nodeUp(event, node),
+      nodeCancel: (event) => handlers.current.nodeCancel(event),
+      nodeKey: (event, node) => handlers.current.nodeKey(event, node),
+      remove: (node) => handlers.current.remove(node),
+      showHidden: (hub) => handlers.current.showHidden(hub),
+      expand: (edge, at) => handlers.current.expand(edge, at),
+    }),
+    [handlers],
+  );
+  const onFocus = (event: FocusEvent<HTMLDivElement>) =>
+    setFocusedId(event.target.closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? null);
+
+  return (
+    <section className="pane canvas-pane" aria-label="Whiteboard">
+      <div className="canvas-toolbar">
+        <span className="muted small canvas-hint" title={CANVAS_HINT}>
+          {CANVAS_HINT}
+        </span>
+        {canAddSelected && (
+          <button className="ghost small canvas-add" onClick={() => addSelected(center())} title={`Add “${getDisplayName(selected)}” to the board`}>
+            + Add “{getDisplayName(selected)}”
+          </button>
+        )}
+        <div className="zoom-controls">
+          <button className="ghost small" onClick={() => zoomBy(1 / 1.2)} aria-label="Zoom out">
+            −
+          </button>
+          <button className="ghost small zoom-level" onClick={resetZoom} title="Reset zoom">
+            {Math.round(viewport.k * 100)}%
+          </button>
+          <button className="ghost small" onClick={() => zoomBy(1.2)} aria-label="Zoom in">
+            +
+          </button>
+          <button className="ghost small" onClick={() => fit(board?.nodes ?? [])}>
+            Fit
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={viewportRef}
+        className="canvas-viewport"
+        {...panHandlers}
+        onPointerMoveCapture={onPointerMoved}
+        onPointerLeave={onPointerLeft}
+        onPointerDownCapture={onPointerPressed}
+        onDragStart={(event) => event.preventDefault()} // the browser's own drag, of selected text, would take the pointer
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        onContextMenu={onContextMenu}
+        style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${gridSpacing(viewport.k)}px ${gridSpacing(viewport.k)}px` }}
+      >
+        {far && drawn && size && (
+          <FarLayer drawn={drawn} viewport={viewport} size={size} selectedId={selected?.id ?? null} focusId={focusId} onUnavailable={cannotPaint} />
+        )}
+        <div
+          className={`canvas-world${far ? ' far' : ''}`}
+          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`, ...(far ? { '--zoom': viewport.k } : null) } as CSSProperties}
+          onFocus={onFocus}
+          onBlur={() => setFocusedId(null)}
+        >
+          {elements && size && <BoardLayer drawn={elements} selectedId={selected?.id ?? null} focusId={focusId} menuId={menuId} far={far} actions={actions} />}
+        </div>
+
+        {board && board.nodes.length === 0 && (
+          <div className="canvas-empty muted">
+            <p>Drag notes or relations from the list onto the board.</p>
+          </div>
+        )}
+      </div>
+
+      {menu && subject?.kind === 'node' && (
+        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.node.label}`} items={nodeMenu(subject.node)} onPick={(action) => onNodeAction(subject.node, action)} />
+      )}
+      {menu && subject?.kind === 'edge' && (
+        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.edge.label || 'the link'}`} items={lineMenu(subject.edge.expandable)} onPick={(action) => onLineAction(subject.edge, action)} />
+      )}
+      {menu && subject?.kind === 'loop' && (
+        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
+      )}
+      {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
+    </section>
+  );
+}

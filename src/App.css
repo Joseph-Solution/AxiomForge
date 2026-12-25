@@ -1,0 +1,2050 @@
+/* ---------- Layout ---------- */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(270px, 340px);
+  height: 100vh;
+  height: 100dvh;
+}
+
+.pane {
+  min-width: 0;
+  overflow: auto;
+}
+
+.list-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-muted);
+  border-right: 1px solid var(--border);
+}
+
+.inspector-pane {
+  padding: 20px 16px;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+}
+
+.editor-pane {
+  /* Left padding leaves room for the block handle gutter (44px, 64px with a fold arrow). */
+  padding: 32px clamp(68px, 6vw, 76px);
+  background: var(--surface);
+}
+
+.editor-pane > * {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.empty-state {
+  display: grid;
+  place-items: center;
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto;
+    height: auto;
+  }
+  .list-pane {
+    max-height: 45vh;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .inspector-pane {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .editor-pane {
+    min-height: 50vh;
+    padding: 20px 16px 20px 68px; /* keep the block-handle gutter */
+    overflow: clip; /* the page scrolls, not the pane: the find bar sticks to its top */
+  }
+}
+
+/* ---------- List pane ---------- */
+
+.list-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: 0.01em;
+}
+
+.create-row {
+  display: flex;
+  gap: 8px;
+}
+
+.create-row button {
+  flex: 1;
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 6px;
+  white-space: nowrap;
+}
+
+.search {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+
+.search:focus-visible,
+.field:focus-visible,
+.role-input:focus-visible,
+.title-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.segmented {
+  display: flex;
+  padding: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.segmented button {
+  flex: 1;
+  color: var(--text-muted);
+  background: transparent;
+  padding: 3px 6px;
+  font-size: 0.85rem;
+  border-radius: 6px;
+}
+
+.segmented button.active {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+/* The search box, its options and what is wrong with a pattern. */
+.search-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.search-row,
+.search-option-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.search-option-row {
+  justify-content: space-between;
+}
+
+.search[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.search-toggle,
+.pattern-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.search-toggle:hover,
+.search-toggle[aria-expanded='true'],
+.pattern-toggle:hover {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.search-toggle.active,
+.pattern-toggle[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.pattern-toggle {
+  height: 28px;
+  font-family: var(--font-mono);
+}
+
+.search-problem {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.search-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.search-options select,
+.search-options input {
+  min-width: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.search-dates {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 8px;
+  padding-left: 6px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+/* What the list is sorted by, and which way. */
+.sort-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 4px 0 0;
+}
+
+.sort-row select,
+.sort-row button {
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sort-row select:hover,
+.sort-row button:hover {
+  color: var(--text);
+}
+
+.sort-row option {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.entity-list {
+  padding: 6px;
+  overflow: auto;
+  flex: 1;
+}
+
+/* As tall as every row; only the rows in view are in it, each at its place (EntityRows.tsx). */
+.entity-list ul {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.entity-list li {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius);
+  /* Inside a folder: indented by its depth (T1.16). */
+  --indent: calc(var(--depth, 0) * 16px);
+}
+
+/* The heading of a group: as high as a row, its text at the rows below it. */
+.entity-list li.list-group {
+  align-items: flex-end;
+  padding: 0 10px 6px calc(10px + var(--indent));
+}
+
+.list-group h2 {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.entity-list .empty {
+  margin: 0;
+  padding: 12px 10px;
+  font-size: 0.9rem;
+}
+
+.entity-list li:not(.list-group):hover,
+.entity-list li.selected {
+  background: var(--surface);
+}
+
+.entity-list li.selected {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* What a right-click menu is for, while it is open. */
+.entity-list li.menu-target {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.trash-list li.menu-target {
+  border-radius: 4px;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.member-row.menu-target,
+.connection-row.menu-target,
+.connection-members .menu-target,
+.board-node.menu-target,
+.edge-label.menu-target > button:first-child,
+.loop-label.menu-target {
+  outline: 2px solid var(--accent);
+}
+
+.menu-outline {
+  position: fixed;
+  z-index: 55;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+/* A block dragged by its ⋮⋮ over a row: dropping it moves it to the end of that note. */
+.entity-list li.drop-target {
+  background: var(--surface-muted);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.entity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  padding: 8px 10px;
+}
+
+.entity-list .entity-row {
+  padding-left: calc(10px + var(--indent));
+}
+
+/* ---------- Folders (T1.16) ---------- */
+
+.chevron,
+.folder-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.chevron {
+  margin-right: -4px;
+  transition: transform 0.12s;
+}
+
+.chevron.open {
+  transform: rotate(90deg);
+}
+
+/* Where an item is, in a search or among the pinned ones. */
+.entity-path {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+
+.folder-name-input {
+  flex: 1;
+  min-width: 0;
+  margin: 0 6px 0 calc(6px + var(--indent));
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+/* While a note or folder is dragged in the list: dropping here puts it at the top level. Over the first row, never moving the others. */
+.top-drop-holder {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 2;
+}
+
+.top-drop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.top-drop.drop-target {
+  color: var(--text);
+  border: 1px solid var(--accent);
+}
+
+/* Move to folder…: below the list, as the import question is. */
+.folder-picker {
+  display: flex;
+  flex-direction: column;
+  max-height: 50%;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.folder-picker-title {
+  margin-bottom: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.folder-picker-choices {
+  overflow: auto;
+}
+
+.folder-picker .block-menu-item {
+  cursor: pointer;
+  padding-left: calc(8px + var(--depth, 0) * 14px);
+}
+
+.folder-picker .block-menu-item.active {
+  background: var(--surface-muted);
+}
+
+.folder-picker .block-menu-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.folder-here {
+  font-size: 0.75rem;
+}
+
+.entity-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity-time {
+  font-size: 0.75rem;
+}
+
+/* Pin and delete take the date's place while the pointer or the keyboard's focus is on the row, so names have its room. */
+.row-actions {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+}
+
+.entity-list li:hover .row-actions,
+.entity-list li:has(:focus-visible) .row-actions {
+  opacity: 1;
+}
+
+.entity-list li:hover .entity-row,
+.entity-list li:has(:focus-visible) .entity-row {
+  padding-right: 90px;
+}
+
+.entity-list li.folder-row:hover .entity-row,
+.entity-list li.folder-row:has(:focus-visible) .entity-row {
+  padding-right: 120px;
+}
+
+.entity-list li:hover .entity-time,
+.entity-list li:has(:focus-visible) .entity-time {
+  display: none;
+}
+
+.pin-button {
+  display: flex;
+  color: var(--text-muted);
+  background: transparent;
+  padding: 6px;
+}
+
+.pin-button:hover {
+  color: var(--text);
+}
+
+.icon-button {
+  color: var(--text-muted);
+  background: transparent;
+  padding: 4px 10px;
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.icon-button:hover {
+  color: var(--danger);
+}
+
+@media (hover: none) {
+  .row-actions {
+    opacity: 1;
+  }
+
+  .entity-list .entity-row {
+    padding-right: 90px;
+  }
+
+  .entity-list .folder-row .entity-row {
+    padding-right: 120px;
+  }
+
+  .entity-list .entity-time {
+    display: none;
+  }
+}
+
+/* ---------- Trash (in the list pane) ---------- */
+
+.list-footer {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+}
+
+.footer-button {
+  color: var(--text-muted);
+  background: transparent;
+  border-radius: 0;
+  padding: 10px 8px;
+  white-space: nowrap;
+}
+
+.import-question {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.import-question p {
+  margin: 0 0 10px;
+}
+
+.restore-backup {
+  margin: 0 10px;
+  font-size: 0.9rem;
+  text-decoration: underline;
+}
+
+.footer-button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.trash {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.trash-header {
+  padding: 12px 16px 4px;
+}
+
+.trash-title {
+  margin: 6px 0 0;
+  font-size: 1rem;
+}
+
+.trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 16px;
+  overflow: auto;
+  flex: 1;
+}
+
+.trash-list li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.trash-list li.trash-none {
+  border: 0;
+  font-size: 0.9rem;
+}
+
+.trash-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trash-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trash-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.trash-empty {
+  margin: 0;
+  padding: 4px 16px;
+}
+
+.trash-actions button {
+  font-size: 0.8rem;
+  padding: 2px 8px;
+}
+
+/* ---------- Editor pane ---------- */
+
+.editor-meta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.title-input {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 1.75rem;
+  font-weight: 650;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 0;
+  margin-bottom: 12px;
+}
+
+.title-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.block-editor .tiptap {
+  min-height: 50vh;
+  outline: none;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.block-editor .tiptap > * + * {
+  margin-top: 0.6em;
+}
+
+.block-editor .tiptap p {
+  margin: 0;
+}
+
+.block-editor .tiptap h1,
+.block-editor .tiptap h2,
+.block-editor .tiptap h3 {
+  line-height: 1.25;
+  margin: 1.2em 0 0.4em;
+}
+
+.block-editor .tiptap ul,
+.block-editor .tiptap ol {
+  padding-left: 1.4em;
+}
+
+.block-editor .tiptap blockquote {
+  margin: 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--border);
+  color: var(--text-muted);
+}
+
+.block-editor .tiptap pre {
+  background: var(--surface-muted);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+
+.block-editor .tiptap code {
+  background: var(--surface-muted);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.block-editor .tiptap pre code {
+  background: none;
+  padding: 0;
+}
+
+.block-editor .tiptap a {
+  color: var(--accent);
+}
+
+.block-editor .tiptap :is(p, h1, h2, h3, h4, h5, h6).is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  opacity: 0.6;
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.block-editor .tiptap .ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.block-editor .tiptap .block-selected {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 4px;
+}
+
+/* What the pointer carries while several blocks are dragged: drawn by the browser, never seen in the page. */
+.drag-count {
+  position: fixed;
+  top: -100px;
+  padding: 4px 10px;
+  color: var(--accent-contrast);
+  background: var(--accent);
+  border-radius: var(--radius);
+}
+
+.block-editor .tiptap hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1em 0;
+}
+
+.block-editor .tiptap .suggestion {
+  background: var(--surface-muted);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+/* To-do lists */
+.block-editor .tiptap ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0.1em;
+}
+
+.block-editor .tiptap ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+}
+
+.block-editor .tiptap ul[data-type='taskList'] li > label {
+  flex: none;
+  margin-top: 0.2em;
+  user-select: none;
+}
+
+.block-editor .tiptap ul[data-type='taskList'] li > label input {
+  width: 1em;
+  height: 1em;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.block-editor .tiptap ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.block-editor .tiptap ul[data-type='taskList'] li[data-checked='true'] > div {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+/* ---------- Block handle (Notion-style) ---------- */
+
+.editor-shell {
+  position: relative;
+}
+
+/* Invisible gutter so moving from text to the handle never "leaves" the editor. */
+.editor-shell::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -68px;
+  width: 68px;
+}
+
+.block-handle {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 44px;
+  height: 24px;
+  gap: 1px;
+}
+
+.block-handle-button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border-radius: 4px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.block-handle-button:hover {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.block-handle.foldable {
+  width: 64px;
+}
+
+.block-handle-button.fold {
+  font-size: 12px;
+}
+
+/* Folding (foldExt.ts): what a fold hides, and the "…" that shows it again. */
+.block-editor .tiptap .fold-hidden {
+  display: none;
+}
+
+.block-editor .tiptap .fold-more {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 0.8em;
+  line-height: 1.4;
+  vertical-align: middle;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.block-editor .tiptap .fold-more:hover {
+  color: var(--text);
+}
+
+.block-handle-button.grip {
+  cursor: grab;
+  font-size: 12px;
+  letter-spacing: -2px;
+}
+
+/* The ⋮⋮ click menu (BlockMenu.tsx); fixed, in document.body, placed in the window by the component. */
+.block-menu {
+  position: fixed;
+  z-index: 60;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.2);
+}
+
+.block-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  text-align: left;
+  font-size: 0.875rem;
+  color: var(--text);
+  background: transparent;
+  border-radius: 6px;
+}
+
+.block-menu-item:hover:not(:disabled),
+.block-menu-item:focus {
+  background: var(--surface-muted);
+  outline: none;
+}
+
+.block-menu-item.delete {
+  color: var(--danger);
+}
+
+.block-menu:focus {
+  outline: none;
+}
+
+.block-menu-item.separated {
+  position: relative;
+  margin-top: 9px;
+}
+
+.block-menu-item.separated::before {
+  content: '';
+  position: absolute;
+  inset: -5px 0 auto;
+  border-top: 1px solid var(--border);
+}
+
+.block-menu-item:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.block-menu-item.current:disabled {
+  color: var(--text);
+}
+
+.block-menu-icon {
+  flex: none;
+  width: 24px;
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.block-menu-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.block-menu-key {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* Move to… (MovePicker in BlockMenu.tsx). */
+.move-picker-search {
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 6px 8px;
+  font-size: 0.875rem;
+}
+
+.move-picker .block-menu-item {
+  cursor: pointer;
+}
+
+.move-picker .block-menu-item.active {
+  background: var(--surface-muted);
+}
+
+.move-picker .block-menu-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.move-picker-empty {
+  padding: 4px 8px;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+
+.block-menu-count {
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.block-menu-section {
+  padding: 8px 8px 4px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+
+@media (max-width: 700px), (hover: none) {
+  .block-handle {
+    display: none;
+  }
+  .editor-pane {
+    padding-left: 16px;
+  }
+}
+
+/* ---------- Find in this note ---------- */
+
+.find-bar {
+  position: sticky;
+  top: -24px; /* 8px from the pane's top: it sticks inside the pane's padding of 32px */
+  z-index: 30; /* over the block handle, under the menus */
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 440px;
+  margin: 0 -52px 12px auto; /* into the pane's right padding: a narrow pane has little room */
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+
+.find-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  padding: 4px 8px;
+  outline: none; /* the bar shows the focus */
+}
+
+.find-bar:has(.find-input:focus-visible) {
+  border-color: var(--accent);
+}
+
+.find-count {
+  flex: none;
+  padding: 0 6px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.find-button {
+  flex: none;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  color: var(--text-muted);
+  background: transparent;
+}
+
+.find-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.find-button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--surface-muted);
+}
+
+.block-editor .tiptap .find-match {
+  background: var(--match);
+  border-radius: 2px;
+}
+
+.block-editor .tiptap .find-current {
+  background: var(--match-current);
+  box-shadow: 0 0 0 1px var(--match-current);
+  scroll-margin: 72px 0; /* clear of the bar */
+}
+
+@media (max-width: 900px) {
+  .find-bar {
+    top: 8px; /* the page scrolls, with no padding of its own */
+    margin-right: 0;
+  }
+}
+
+/* ---------- Suggestion menu (/ commands, [[ ]] in T0.3) ---------- */
+
+.suggestion-menu {
+  z-index: 50;
+  width: 280px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.2);
+}
+
+.suggestion-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border-radius: 6px;
+}
+
+.suggestion-item.active {
+  background: var(--surface-muted);
+}
+
+.suggestion-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.suggestion-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.suggestion-title {
+  font-size: 0.9rem;
+}
+
+.suggestion-description {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.suggestion-empty {
+  padding: 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+/* ---------- Selection toolbar ---------- */
+
+.selection-toolbar {
+  z-index: 40;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+
+.toolbar-button {
+  min-width: 28px;
+  padding: 3px 8px;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: transparent;
+  border-radius: 5px;
+}
+
+.toolbar-button:hover {
+  background: var(--surface-muted);
+}
+
+.toolbar-button.active {
+  color: var(--accent);
+  background: var(--surface-muted);
+}
+
+.toolbar-button.bold {
+  font-weight: 700;
+}
+
+.toolbar-button.italic {
+  font-style: italic;
+}
+
+.toolbar-button.strike {
+  text-decoration: line-through;
+}
+
+.toolbar-link-input {
+  width: 260px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+/* ---------- Inspector ---------- */
+
+.pane-title {
+  margin: 0 0 12px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0 0 16px;
+  font-size: 0.9rem;
+}
+
+.details dt {
+  color: var(--text-muted);
+}
+
+.details dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.small {
+  font-size: 0.8rem;
+}
+
+/* ---------- Shared bits ---------- */
+
+.muted {
+  color: var(--text-muted);
+}
+
+.kind {
+  flex: none;
+  font-size: 0.7rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.kind-relation {
+  color: var(--relation);
+}
+
+.badge-deleted {
+  font-size: 0.7rem;
+  color: var(--danger);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(92vw, 420px);
+  z-index: 10;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
+}
+
+.toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere; /* a file path */
+}
+
+.toast-error {
+  border-color: var(--danger);
+}
+
+/* ---------- [[ ]] relation chips ---------- */
+
+.block-editor .tiptap .relation-chip {
+  display: inline;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  color: var(--relation);
+  background: color-mix(in srgb, var(--relation) 13%, transparent);
+  font-weight: 550;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.block-editor .tiptap .relation-chip:hover {
+  background: color-mix(in srgb, var(--relation) 22%, transparent);
+}
+
+.block-editor .tiptap .relation-chip.loading {
+  color: var(--text-muted);
+}
+
+.block-editor .tiptap .relation-chip.broken {
+  color: var(--danger);
+  background: transparent;
+  outline: 1px dashed color-mix(in srgb, var(--danger) 60%, transparent);
+  text-decoration: line-through;
+}
+
+.block-editor .tiptap .relation-chip.is-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Upgraded link (titled, annotated, or N-ary): a small hub marker after the label. */
+.block-editor .tiptap .relation-chip.upgraded::after {
+  content: '⬡';
+  margin-left: 3px;
+  font-size: 0.75em;
+  opacity: 0.75;
+}
+
+/* A block opened through a block link (T1.3): briefly highlighted, then fades (blockReveal.ts). */
+.block-editor .tiptap .block-revealed {
+  border-radius: 4px;
+  animation: block-reveal 1.8s ease-out forwards;
+}
+
+@keyframes block-reveal {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+/* ---------- Inspector (T0.4) ---------- */
+
+.link-button {
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link-button:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.link-button:disabled {
+  opacity: 1;
+  color: var(--text-muted);
+}
+
+.back-button {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+/* In the Inspector, between lines of text. */
+.icon-button.small {
+  padding: 2px 6px;
+}
+
+.field {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+}
+
+.inspected-name {
+  margin: 0 0 4px;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.inspector-section {
+  margin: 16px 0;
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.count {
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+}
+
+.relation-view .editor-meta {
+  flex-wrap: wrap;
+}
+
+.inspector-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.inspector-editor .link-button {
+  align-self: flex-end;
+  color: var(--text-muted);
+}
+
+.title-input.compact {
+  font-size: 1.15rem;
+  margin-bottom: 4px;
+}
+
+.editor-shell.compact::before {
+  display: none;
+}
+
+/* Held before the editor is in it (it mounts a moment later), so what is below doesn't move. */
+.editor-shell.compact .block-editor {
+  min-height: 96px;
+}
+
+.editor-shell.compact .block-editor .tiptap {
+  min-height: 96px;
+  max-height: 40vh;
+  overflow-y: auto;
+  font-size: 0.92rem;
+  padding: 8px 10px;
+}
+
+.member-list,
+.connection-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 3px 4px;
+  border-radius: 6px;
+}
+
+.member-row:hover,
+.connection-row:hover {
+  background: var(--surface-muted);
+}
+
+.member-row.inactive .member-name {
+  text-decoration: line-through;
+}
+
+.member-deleted {
+  text-decoration: line-through;
+}
+
+.role-input {
+  flex: none;
+  max-width: 45%;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--relation);
+  background: color-mix(in srgb, var(--relation) 10%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--relation) 50%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.role-input:hover {
+  border: 1px solid var(--relation);
+}
+
+.member-swap:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.member-swap:disabled {
+  opacity: 0.35;
+}
+
+.member-row .node-picker {
+  flex-basis: 100%;
+}
+
+.member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.add-member {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.add-member-row {
+  display: flex;
+  gap: 6px;
+}
+
+.add-member-row button {
+  flex: none;
+  font-size: 0.85rem;
+  padding: 5px 10px;
+}
+
+.node-picker {
+  position: relative;
+}
+
+.node-picker-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+}
+
+.node-picker-menu .suggestion-menu {
+  width: 100%;
+}
+
+.connection-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.connection-row.nary {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.connection-arrow {
+  flex: none;
+  width: 1.1em;
+  text-align: center;
+  color: var(--relation);
+}
+
+.connection-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+.connection-main {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  padding: 0;
+}
+
+/* "to ¶ text": which block of this note an incoming block link points at (T1.3). */
+.connection-block {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.connection-main:hover .connection-title {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.connection-members {
+  display: flex;
+  flex-direction: column;
+  padding-left: calc(1.1em + 8px);
+  font-size: 0.85rem;
+}
+
+.inspector-details {
+  margin-top: 20px;
+}
+
+.inspector-details summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+/* Role fields (RoleInput): suggestions in the app's own menu, right under the field. */
+.role-combobox {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  max-width: 45%;
+}
+
+.role-combobox .role-input {
+  max-width: 100%;
+}
+
+.role-combobox.role-field {
+  flex: 1;
+  max-width: none;
+  min-width: 0;
+}
+
+.role-field .field {
+  padding-right: 28px; /* room for ▾ */
+}
+
+.role-toggle {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  padding: 0 6px;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+}
+
+.role-toggle:hover {
+  color: var(--text);
+}
+
+.role-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+}
+
+.role-menu .suggestion-menu {
+  width: 200px;
+}
+
+/* ---------- Center pane: Editor | Whiteboard toggle ---------- */
+
+.center-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.center-pane > .pane {
+  flex: 1;
+  min-height: 0;
+}
+
+.center-bar {
+  display: flex;
+  justify-content: center;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.view-switch {
+  width: min(240px, 100%);
+}
+
+/* ---------- Whiteboard (T0.5, docs/architecture/canvas.md) ---------- */
+
+.canvas-pane {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.canvas-hint {
+  flex: 1;
+  min-width: 0;
+  /* One line, cut short in a narrow pane (the full text is its tooltip), so the toolbar never
+     grows taller and pushes the board down. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A long note title in "+ Add" is cut short too. */
+.canvas-add {
+  max-width: 40%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-toolbar button.small {
+  padding: 2px 8px;
+}
+
+.zoom-controls {
+  display: flex;
+  gap: 4px;
+}
+
+.zoom-level {
+  min-width: 52px;
+}
+
+.canvas-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none; /* text selected here is what a press would drag, and the board would stop after a few pixels */
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.2px);
+}
+
+.canvas-viewport:active {
+  cursor: grabbing;
+}
+
+.canvas-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+/* A large board zoomed far out is painted here; .canvas-world.far then holds only what is being used. */
+.canvas-far {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+/* As wide on the screen at any zoom: a card there can be 5 pixels wide. */
+.canvas-world.far :is(.board-node, .edge-label > button:first-child, .loop-label) {
+  outline: calc(2px / var(--zoom)) solid var(--accent);
+  outline-offset: 0;
+}
+
+/* Under a pixel wide, and in the way: a click meant for the card would take it off the board. The menu has them. */
+.canvas-world.far :is(.node-remove, .hidden-badge, .expand) {
+  display: none;
+}
+
+.canvas-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.edge {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+}
+
+.edge-spoke {
+  stroke: var(--relation);
+  stroke-dasharray: 5 4;
+}
+
+.edge.active {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.arrow-head {
+  fill: var(--text-muted);
+}
+
+.board-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+
+.board-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.board-node.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.card-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-snippet {
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.board-node.hub {
+  justify-content: center;
+  align-items: center;
+  padding: 4px 14px;
+  color: var(--relation);
+  background: color-mix(in srgb, var(--relation) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--relation) 45%, var(--border));
+  border-radius: 999px;
+}
+
+.board-node.hub.auto {
+  border-style: dashed;
+}
+
+.hub-label {
+  max-width: 100%;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hidden-badge {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translate(-50%, 4px);
+  padding: 0 8px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  color: var(--relation);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--relation) 45%, var(--border));
+  border-radius: 999px;
+}
+
+.node-remove {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 0.9rem;
+  line-height: 1;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  opacity: 0;
+}
+
+.board-node:hover .node-remove,
+.board-node:focus-within .node-remove {
+  opacity: 1;
+}
+
+.node-remove:hover {
+  color: var(--danger);
+}
+
+.edge-label,
+.loop-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+}
+
+.edge-label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.edge-label button,
+.loop-label {
+  padding: 0 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.edge-label.spoke button {
+  color: var(--relation);
+}
+
+.edge-label.bare > button:first-child {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+}
+
+.edge-label .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.edge-label .expand {
+  padding: 0 5px;
+  opacity: 0;
+}
+
+.edge-label:hover .expand,
+.edge-label .expand:focus-visible {
+  opacity: 1;
+}
+
+.edge-label.active button:first-child,
+.loop-label.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.canvas-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  text-align: center;
+  padding: 16px;
+}
+
+@media (max-width: 900px) {
+  .center-pane {
+    min-height: 60vh;
+  }
+  .canvas-hint {
+    display: none;
+  }
+}

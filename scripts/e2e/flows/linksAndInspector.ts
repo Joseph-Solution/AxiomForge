@@ -1,0 +1,320 @@
+// Inline linking, Inspector backlinks, relation upgrades, and N-ary links (F10–F15).
+
+import { CTRL, SHIFT, sleep } from '../cdp';
+import {
+  BOTH,
+  EDITOR,
+  SAVE_MS,
+  busyDatabase,
+  clickLineEnd,
+  clickUndo,
+  eventually,
+  expect,
+  focusBodyEnd,
+  listHas,
+  listLacks,
+  listNames,
+  newNote,
+  pickItem,
+  pickSuggestion,
+  reload,
+  rightClickAt,
+  selectNote,
+  type Flow,
+} from './helpers';
+
+export const linksAndInspectorFlows: Flow[] = [
+  {
+    id: 'F10',
+    name: '[[ ]] links an existing note: a chip, and a backlink on the target',
+    platforms: BOTH,
+    async run({ page }) {
+      await newNote(page, 'E2E Beta', 'beta body');
+      await newNote(page, 'E2E Gamma');
+      await focusBodyEnd(page);
+      await page.type('see [[E2E Beta');
+      await pickSuggestion(page, 'E2E Beta');
+      await page.waitFor(`[...document.querySelectorAll('${EDITOR} .relation-chip')].some((c) => c.textContent.includes('E2E Beta'))`, 'the chip');
+      await sleep(SAVE_MS);
+      await selectNote(page, 'E2E Beta');
+      await page.waitFor(`document.querySelector('.inspector-pane')?.innerText.includes('E2E Gamma')`, 'the backlink from Gamma');
+    },
+  },
+  {
+    id: 'F11',
+    name: '[[ ]] creates a new note from the link menu',
+    platforms: BOTH,
+    async run({ page }) {
+      await newNote(page, 'E2E Creator');
+      await focusBodyEnd(page);
+      await page.type('[[E2E Brand New');
+      await pickSuggestion(page, 'E2E Brand New');
+      await page.waitFor(listHas('E2E Brand New'), 'the new note in the list');
+    },
+  },
+  {
+    id: 'F12',
+    name: 'chip click inspects the link; Ctrl+click opens the target',
+    platforms: BOTH,
+    needs: ['F10'],
+    async run({ page }) {
+      await selectNote(page, 'E2E Gamma');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Beta');
+      await page.waitFor(`document.querySelector('.inspector-pane')?.innerText.includes('+ Add node')`, 'the relation in the Inspector');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Beta', { modifiers: CTRL });
+      await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === 'E2E Beta'`, 'the target note opened');
+    },
+  },
+  {
+    id: 'F13',
+    name: 'Inspector: + Add node upgrades the link, and a role can be renamed',
+    platforms: BOTH,
+    needs: ['F02', 'F10'],
+    async run({ page }) {
+      await selectNote(page, 'E2E Gamma');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Beta');
+      // The editor above the members can arrive after them and move what is about to be clicked.
+      await page.waitFor(`!!document.querySelector('.inspector-editor .ProseMirror')`, 'the link in the Inspector, with its editor');
+      await page.click('[aria-label="Node to add"]');
+      await page.type('E2E Alpha');
+      await pickSuggestion(page, 'E2E Alpha');
+      await page.click('[aria-label="Role of the new node"]');
+      await page.type('witness');
+      await page.press('Escape'); // close the role suggestions
+      await page.click('.add-member button[type="submit"]');
+      await page.waitFor(`document.querySelectorAll('.inspector-pane .member-row').length === 3`, 'three members');
+      await page.click('[aria-label="Role of E2E Alpha"]');
+      await page.press('a', CTRL);
+      await page.type('observer');
+      await page.press('Enter');
+      await sleep(SAVE_MS);
+      await page.waitFor(`document.querySelector('[aria-label="Role of E2E Alpha"]')?.value === 'observer'`, 'the renamed role');
+    },
+  },
+  {
+    id: 'F14',
+    name: 'Inspector: remove a member, then Undo',
+    platforms: BOTH,
+    needs: ['F13'],
+    async run({ page }) {
+      await page.waitFor(`document.querySelectorAll('.inspector-pane .member-row').length === 3`, 'the 3-member relation');
+      await page.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.inspector-pane .member-row')].find((r) => r.textContent.includes('E2E Alpha'));
+        row.querySelector('[title="Remove from relation"]').scrollIntoView();
+      })()`);
+      const remove = await page.evaluate<{ x: number; y: number }>(`(() => {
+        const row = [...document.querySelectorAll('.inspector-pane .member-row')].find((r) => r.textContent.includes('E2E Alpha'));
+        const r = row.querySelector('[title="Remove from relation"]').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await page.clickAt(remove);
+      await page.waitFor(`document.querySelectorAll('.inspector-pane .member-row').length === 2`, 'two members');
+      await clickUndo(page);
+      await page.waitFor(`document.querySelectorAll('.inspector-pane .member-row').length === 3`, 'three members again');
+    },
+  },
+  {
+    id: 'F15',
+    name: 'removing a chip deletes its bare link; Ctrl+Z restores it',
+    platforms: BOTH,
+    async run({ page }) {
+      // The host's Inspector lists its outgoing links; undo history lives in this editor, so the
+      // whole flow stays on the host (switching notes remounts the editor).
+      const linked = `document.querySelector('.inspector-pane')?.innerText.includes('E2E Target')`;
+      await newNote(page, 'E2E Target');
+      await newNote(page, 'E2E Host');
+      await focusBodyEnd(page);
+      await page.type('[[E2E Target');
+      await pickSuggestion(page, 'E2E Target');
+      await page.waitFor(linked, 'the outgoing link in the Inspector');
+      // Edits under 500 ms apart are one undo step (ProseMirror history); pause as a person would,
+      // or Ctrl+Z would also undo inserting the chip.
+      await sleep(SAVE_MS);
+      await clickLineEnd(page, `${EDITOR} p`);
+      // Picking a link inserts the chip and a space: the first Backspace deletes the space.
+      await page.press('Backspace');
+      await page.press('Backspace');
+      await page.waitFor(`!document.querySelector('${EDITOR} .relation-chip')`, 'the chip removed');
+      await page.waitFor(`!(${linked})`, 'the link gone after the save');
+      await page.press('z', CTRL);
+      await page.waitFor(`!!document.querySelector('${EDITOR} .relation-chip')`, 'the chip back after Ctrl+Z');
+      await page.waitFor(linked, 'the link restored after the save');
+    },
+  },
+  {
+    id: 'F78',
+    name: 'Inspector: a link’s member swapped for another note or a new one, and the link removed with ×; its [[ ]] in the open note follows, with undo in the note and from the toast',
+    platforms: BOTH,
+    async run({ page }) {
+      const PANE = '.inspector-pane';
+      const chips = (label: string | null) =>
+        page.waitFor(`(() => { const c = [...document.querySelectorAll('${EDITOR} .relation-chip')].map((n) => n.textContent); return ${label === null ? 'c.length === 0' : `c.length === 1 && c[0].includes(${JSON.stringify(label)})`}; })()`, label === null ? 'no chip in the note' : `the chip reading ${label}`);
+      const row = (name: string) => page.waitFor(`[...document.querySelectorAll('${PANE} .member-name')].some((n) => n.textContent === ${JSON.stringify(name)})`, `the member ${name}`);
+      const button = (name: string) => `${PANE} [aria-label=${JSON.stringify(name)}]`;
+      // The editor above the members can arrive after them and move what is about to be clicked.
+      const editorShown = () => page.waitFor(`!!document.querySelector('${PANE} .inspector-editor .ProseMirror')`, 'the Inspector’s editor');
+      const text = () => page.evaluate<string>(`document.querySelector('${EDITOR}').innerText.replace(/\\s+/g, ' ').trim()`);
+      const noError = async (when: string) => expect(!(await page.count('.toast-error')), `an error is shown ${when}`);
+
+      await newNote(page, 'E2E Swap other');
+      await newNote(page, 'E2E Swap first');
+      await newNote(page, 'E2E Swap host');
+      await focusBodyEnd(page);
+      await page.type('see [[E2E Swap first');
+      await pickSuggestion(page, 'E2E Swap first');
+      await page.type(' end');
+      await sleep(SAVE_MS);
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Swap first');
+      await row('E2E Swap first');
+      await editorShown();
+      const relation = () => page.evaluate<string>(`document.querySelector('${PANE} .inspector-details code').textContent`);
+      const id = await relation();
+
+      // A role looks like a field before the mouse is on it; the note that holds the [[ ]] stays.
+      const border = await page.evaluate<string>(`getComputedStyle(document.querySelector('${PANE} .role-input')).borderTopStyle`);
+      expect(border === 'dashed', `a role's outline is ${border}`);
+      expect(await page.evaluate(`document.querySelector(${JSON.stringify(button('Swap E2E Swap host'))}).disabled`), 'the end with the [[ ]] can be swapped');
+
+      // Esc closes the picker, gives the focus back, and changes nothing.
+      await page.click(button('Swap E2E Swap first'));
+      await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Swap E2E Swap first for'`, 'the picker, with the focus');
+      await page.press('Escape');
+      await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Swap E2E Swap first'`, 'the focus back on the button');
+      expect(!(await page.count(`${PANE} .member-row .node-picker`)), 'the picker is still open');
+
+      // From the menu: the focus goes from the menu to the picker, which stays open.
+      await rightClickAt(page, await page.center(`${PANE} .member-name`, 'E2E Swap first'));
+      await pickItem(page, 'Swap for another note…');
+      await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Swap E2E Swap first for'`, 'the picker of the menu, with the focus');
+      await sleep(200);
+      expect((await page.count(`${PANE} .member-row .node-picker`)) === 1, 'the picker of the menu closed by itself');
+      await page.press('Escape');
+
+      // Typed just before, not saved yet: the swap takes it along.
+      await clickLineEnd(page, `${EDITOR} p`);
+      await page.type(' typed');
+      await page.click(button('Swap E2E Swap first'));
+      await page.type('E2E Swap other');
+      await pickSuggestion(page, 'E2E Swap other');
+      await chips('E2E Swap other');
+      await row('E2E Swap other');
+      expect((await text()).endsWith('end typed'), `the note reads ${await text()}`);
+      await sleep(SAVE_MS);
+      await selectNote(page, 'E2E Swap other');
+      await page.waitFor(`document.querySelector('${PANE}')?.innerText.includes('E2E Swap host')`, 'the backlink on the new note');
+      await selectNote(page, 'E2E Swap first');
+      await page.waitFor(`!document.querySelector('${PANE}')?.innerText.includes('E2E Swap host')`, 'no backlink on the old note');
+      await selectNote(page, 'E2E Swap host');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Swap other');
+      await row('E2E Swap other');
+      await editorShown();
+
+      // In the note, Ctrl+Z takes what was typed since, then the swap; and forward again.
+      await page.click(button('Swap E2E Swap other'));
+      await page.type('E2E Swap made');
+      await pickSuggestion(page, 'E2E Swap made');
+      await chips('E2E Swap made');
+      await page.waitFor(listHas('E2E Swap made'), 'the new note in the list');
+      await sleep(SAVE_MS);
+      await clickLineEnd(page, `${EDITOR} p`);
+      await page.type('!');
+      await sleep(SAVE_MS);
+      await page.press('z', CTRL);
+      await eventually(text, (t) => t.endsWith('typed'), (t) => `after the first Ctrl+Z the note reads ${t}`);
+      await chips('E2E Swap made');
+      await page.press('z', CTRL);
+      await chips('E2E Swap other');
+      await page.waitFor(listLacks('E2E Swap made'), 'the made note gone to the Trash');
+      await page.press('z', CTRL | SHIFT);
+      await chips('E2E Swap made');
+      await page.waitFor(listHas('E2E Swap made'), 'the made note back');
+      expect((await relation()) === id, 'the link has another id');
+
+      // × takes the link out with its [[ ]], once however fast it is clicked; the text around it stays.
+      await sleep(SAVE_MS);
+      await page.evaluate(`(() => { const x = document.querySelector(${JSON.stringify(button('Remove the link to E2E Swap made'))}); x.click(); x.click(); })()`);
+      await chips(null);
+      await page.waitFor(`document.querySelector('${PANE}').innerText.includes('This link was removed')`, 'the Inspector saying so');
+      expect(/^see end typed$/.test(await text()), `without its link the note reads ${await text()}`);
+      await noError('after a double-click on ×');
+      await clickUndo(page);
+      await chips('E2E Swap made');
+      await row('E2E Swap made');
+      expect((await relation()) === id, 'the link came back with another id');
+      await page.press('y', CTRL);
+      await chips(null);
+      await page.press('z', CTRL);
+      await chips('E2E Swap made');
+
+      // Nothing made a conflict copy, and it is all stored.
+      await focusBodyEnd(page);
+      await page.type('.');
+      await sleep(SAVE_MS);
+      await reload(page);
+      await selectNote(page, 'E2E Swap host');
+      await chips('E2E Swap made');
+      expect(await page.evaluate(`${listNames}.then((names) => !names.some((name) => name.includes('conflict')))`), 'a conflict copy was made');
+      await noError('at the end');
+    },
+  },
+  {
+    id: 'F84',
+    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was',
+    platforms: BOTH,
+    async run({ page, platform }) {
+      await newNote(page, 'E2E Still target');
+      await newNote(page, 'E2E Still other');
+      await newNote(page, 'E2E Still host');
+      await focusBodyEnd(page);
+      for (const name of ['E2E Still target', 'E2E Still other']) {
+        await page.type(`[[${name}`);
+        await pickSuggestion(page, name);
+        await sleep(SAVE_MS);
+      }
+      const openLink = () => page.click(`${EDITOR} .relation-chip`, 'E2E Still target');
+      const editorShown = () => page.waitFor(`!!document.querySelector('.inspector-editor .ProseMirror')`, 'the Inspector’s editor');
+      // The first open loads the editor's code, and may still move it: only a later one is measured.
+      await openLink();
+      await editorShown();
+      await page.click('.inspector-pane .back-button');
+      await page.waitFor(`!document.querySelector('.add-member')`, 'the note in the Inspector again');
+
+      // Watched from inside the page, from before the click: where the button is when it first
+      // appears (the editor mounts a moment after the pane does) and 500 ms later (a late editor above
+      // it pushes it down about 300 ms in), and whether the editor was waited for at all. An unrelated
+      // update can end that wait early, so the heights alone would sometimes pass.
+      const seen = page.evaluate<{ loading: boolean; early: number; later: number }>(`new Promise((resolve, reject) => {
+        const pane = document.querySelector('.inspector-pane');
+        const top = () => pane.querySelector('.add-member button[type="submit"]')?.getBoundingClientRect().top;
+        let loading = false;
+        let found = false;
+        const give = setTimeout(() => { watch.disconnect(); reject(new Error('no + Add node')); }, 8000);
+        const watch = new MutationObserver(() => {
+          loading ||= [...pane.querySelectorAll('.inspector-editor p')].some((p) => p.textContent === 'Loading…');
+          if (found || top() === undefined) return;
+          found = true;
+          clearTimeout(give);
+          const early = top();
+          setTimeout(() => { watch.disconnect(); resolve({ loading, early, later: top() }); }, 500);
+        });
+        watch.observe(pane, { childList: true, subtree: true });
+      })`);
+      await openLink();
+      const { loading, early, later } = await seen;
+      expect(early === later, `+ Add node moved from ${early} to ${later} after it appeared`);
+      expect(!loading, 'the link’s editor was loaded again: “Loading…” was shown');
+      await editorShown();
+
+      // To the other link and straight back while the database can’t answer: anything shown then is
+      // from before, and may be out of date, which an editor, reading its note once, would keep.
+      const first = await page.center(`${EDITOR} .relation-chip`, 'E2E Still target');
+      const other = await page.center(`${EDITOR} .relation-chip`, 'E2E Still other');
+      await busyDatabase(page, platform === 'browser' ? page : null, 1500);
+      await page.clickAt(other);
+      await page.clickAt(first);
+      await sleep(200);
+      expect(!(await page.count('.inspector-pane .relation-view')), 'the link is shown as it was before, while nothing can be loaded');
+      await editorShown();
+    },
+  },
+];

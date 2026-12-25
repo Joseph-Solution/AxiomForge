@@ -1,0 +1,273 @@
+// A large board zoomed far out (decision #129): when it is painted, what is under a point, and what the painting shows.
+
+import { describe, expect, test } from 'bun:test';
+import { buildBoard, loopGeometry, type Board, type BoardNode, type Point } from '../src/canvas/board';
+import { FAR_PIECES, FAR_ZOOM, NAMES_ZOOM, gridSpacing, isFar, onlyPieces, paintBoard, pieceAt, shortName, type FarColours } from '../src/canvas/farBoard';
+import { visibleBoard, type DrawnBoard } from '../src/canvas/visibleBoard';
+import type { Entity } from '../src/core/types';
+import type { BoardEntity } from '../src/store/interface';
+import { MIN_ZOOM } from '../src/ui/viewState';
+
+const entity = (id: string, kind: Entity['kind'] = 'note'): BoardEntity => ({
+  id, kind, title: id, linkOrigin: kind === 'relation' ? 'explicit' : null, updatedAt: 1, deletedAt: null, plainText: '',
+});
+
+/** Cards at these places, and relations between them: 2 members a link (the same twice a loop), 3 or more a hub. */
+function boardOf(places: Record<string, [number, number]>, relations: Record<string, string[]> = {}): Board {
+  const ids = Object.keys(places);
+  return buildBoard({
+    placements: ids.map((id) => ({ viewId: 'v', entityId: id, x: places[id][0], y: places[id][1], styleJson: '{}' })),
+    entities: new Map(ids.map((id) => [id, entity(id)])),
+    relations: Object.entries(relations).map(([id, members]) => ({
+      relation: entity(id, 'relation'),
+      roles: members.map((target, slot) => ({
+        id: `${id}-${slot}`, relationId: id, targetId: target, targetBlockId: null, roleName: members.length > 2 ? `role ${slot}` : ['source', 'target'][slot], sortOrder: slot, target: entity(target), active: true,
+      })),
+    })),
+  });
+}
+const everything = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
+const drawnOf = (board: Board, area = everything): DrawnBoard => visibleBoard(board, new Map(board.nodes.map((n) => [n.id, n])), area, new Set());
+
+describe('when a board is painted', () => {
+  const pieces = (count: number) => ({ nodes: Array(count - 2).fill(null), edges: [null], loops: [null] }) as unknown as Board;
+
+  test('only a large one, and only zoomed far out', () => {
+    expect(isFar(FAR_ZOOM - 0.01, pieces(FAR_PIECES + 1))).toBe(true);
+    expect(isFar(FAR_ZOOM, pieces(FAR_PIECES + 1))).toBe(false);
+    expect(isFar(1, pieces(50_000))).toBe(false);
+    expect(isFar(MIN_ZOOM, pieces(FAR_PIECES))).toBe(false); // a small board keeps its elements at any zoom
+  });
+
+  test('the dots behind it never run together, at any zoom', () => {
+    expect(gridSpacing(1)).toBe(24);
+    expect(gridSpacing(0.5)).toBe(12);
+    for (let k = MIN_ZOOM; k <= 2; k += 0.001) {
+      expect(gridSpacing(k)).toBeGreaterThanOrEqual(6);
+      expect(gridSpacing(k)).toBeLessThanOrEqual(48);
+    }
+  });
+});
+
+describe('pieceAt', () => {
+  const board = boardOf(
+    { a: [0, 0], b: [600, 0], over: [150, 40], c: [0, 600], d: [600, 600] },
+    { link: ['a', 'b'], loop: ['c', 'c'], hub: ['b', 'c', 'd'] },
+  );
+  const drawn = drawnOf(board);
+  const at = (x: number, y: number) => pieceAt(drawn, { x, y });
+
+  test('finds a card anywhere in it, its borders too, and nothing beside it', () => {
+    expect([at(0, 0), at(100, 10), at(600, 76), at(800, 76)]).toEqual(['a', 'a', 'b', 'b']);
+    expect([at(-1, 0), at(801, 76), at(100, 300)]).toEqual([null, null, null]);
+  });
+
+  test('where cards overlap, the one drawn last, as on the page', () => {
+    expect(at(180, 60)).toBe('over');
+    expect(at(140, 60)).toBe('a');
+  });
+
+  test('the dot of a line, of a loop and of a spoke, by the id its element has; a card over a dot wins', () => {
+    const edge = drawn.labels.find((l) => l.edge.id === 'link')!;
+    const { mid } = edge.geometry;
+    expect(at(mid.x, mid.y)).toBe('link');
+    expect([at(mid.x + 9, mid.y - 9), at(mid.x + 10, mid.y)]).toEqual(['link', null]);
+    const { label } = loopGeometry(board.nodes.find((n) => n.id === 'c')!, 0);
+    expect(at(label.x, label.y)).toBe('loop');
+    const spoke = drawn.labels.find((l) => l.edge.id === 'hub-2')!.geometry.mid;
+    expect(at(spoke.x, spoke.y)).toBe('hub-2');
+    const covered = boardOf({ a: [0, 0], b: [600, 0], over: [mid.x - 100, mid.y - 38] }, { link: ['a', 'b'] });
+    expect(pieceAt(drawnOf(covered), mid)).toBe('over');
+  });
+
+  test('an automatic hub, by the relation it stands for', () => {
+    const hub = board.nodes.find((n) => n.shape === 'hub')!;
+    expect(at(hub.x + hub.w / 2, hub.y + hub.h / 2)).toBe('hub');
+  });
+});
+
+describe('onlyPieces', () => {
+  test('keeps what is asked for, of every kind, without the lines', () => {
+    const drawn = drawnOf(boardOf({ a: [0, 0], b: [600, 0] }, { link: ['a', 'b'], loop: ['a', 'a'] }));
+    const kept = onlyPieces(drawn, new Set(['b', 'link', 'loop', 'gone']));
+    expect([kept.nodes.map((n) => n.id), kept.labels.map((l) => l.edge.id), kept.loops.map((l) => l.loop.id), kept.edges]).toEqual([['b'], ['link'], ['loop'], []]);
+    expect(kept.nodes[0]).toBe(drawn.nodes.find((n) => n.id === 'b')!); // the same object: it isn't drawn again
+    expect(onlyPieces(drawn, new Set())).toEqual({ nodes: [], edges: [], labels: [], loops: [] });
+  });
+});
+
+describe('shortName', () => {
+  test('cuts by the room characters take, and never inside one', () => {
+    expect(shortName('Short', 10)).toBe('Short');
+    expect(shortName('Exactly 10', 10)).toBe('Exactly 10');
+    expect(shortName('Longer than that', 10)).toBe('Longer tha…');
+    expect(shortName('Longer than', 7)).toBe('Longer…');
+    expect(shortName('知识图谱的笔记', 8)).toBe('知识图谱…');
+    expect(shortName('😀😀😀', 4)).toBe('😀😀…');
+    expect(shortName('', 4)).toBe('');
+  });
+});
+
+/** A canvas that writes down what is asked of it, each entry with the styles it was drawn with. */
+function recorder(width: number, height: number) {
+  const log: Array<{ call: string; args: number[]; fill: string; stroke: string; width: number; dash: number[]; alpha: number }> = [];
+  const state: Record<string, unknown> = { canvas: { width, height }, fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, dash: [] };
+  const ctx = new Proxy(state, {
+    get: (_, name: string) =>
+      name in state && name !== 'dash'
+        ? state[name]
+        : (...args: unknown[]) => {
+            if (name === 'setLineDash') state.dash = args[0];
+            log.push({ call: name, args: args as number[], fill: String(state.fillStyle), stroke: String(state.strokeStyle), width: Number(state.lineWidth), dash: state.dash as number[], alpha: Number(state.globalAlpha) });
+          },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, log, of: (call: string) => log.filter((entry) => entry.call === call) };
+}
+
+describe('paintBoard', () => {
+  const colours: FarColours = { surface: 'surface', line: 'line', text: 'text', relation: 'relation', accent: 'accent', font: 'font' };
+  const size = { width: 800, height: 600 };
+  const board = boardOf(
+    { a: [0, 0], b: [600, 0], c: [0, 600], d: [600, 600] },
+    { link: ['a', 'b'], twin: ['a', 'b'], twin2: ['b', 'a'], slant: ['a', 'd'], slant2: ['a', 'd'], loop: ['c', 'c'], hub: ['b', 'c', 'd'] },
+  );
+  const paint = (k: number, { active = '', ratio = 1, of = board, x = 0, y = 0 } = {}) => {
+    const record = recorder(size.width * ratio, size.height * ratio);
+    paintBoard(record.ctx, drawnOf(of), { x, y, k }, size, ratio, colours, (id) => id === active);
+    return record;
+  };
+  const box = ({ x, y, w, h }: BoardNode) => [x, y, w, h];
+  type Log = ReturnType<typeof paint>['log'];
+  /** Is this entry a line of the board: a curve, or a straight one (not the side of an arrowhead)? */
+  const isLine = (log: Log, i: number) =>
+    log[i].call === 'quadraticCurveTo' || (log[i].call === 'lineTo' && log[i - 1].call === 'moveTo' && log[i + 1].call !== 'lineTo');
+  const lines = (log: Log) => log.flatMap((entry, i) => (isLine(log, i) ? [{ i, points: [...log[i - 1].args, ...entry.args] as number[] }] : []));
+  /** The cards and hubs of a board without names: a rectangle in the border's colour, and one of the surface in it. */
+  const cardsOf = (log: Log) =>
+    log.flatMap((inner, i) => {
+      if (inner.call !== 'fillRect' || inner.fill !== 'surface') return [];
+      const outer = log[i - 1];
+      const [[ox, oy, ow, oh], [ix, iy, iw, ih]] = [outer.args as number[], inner.args as number[]];
+      return [{ i: i - 1, box: [(ox + ix) / 2, (oy + iy) / 2, (ow + iw) / 2, (oh + ih) / 2].map((n) => +n.toFixed(6)), border: ix - ox, colour: outer.fill, alphas: [outer.alpha, inner.alpha] }];
+    });
+
+  test('clears the whole canvas, then puts the board where the elements would be, on any screen', () => {
+    const { log } = paint(0.1, { ratio: 1.5, x: 40, y: -20 });
+    expect(log.slice(0, 3).map(({ call, args }) => [call, args])).toEqual([
+      ['setTransform', [1, 0, 0, 1, 0, 0]],
+      ['clearRect', [0, 0, 1200, 900]],
+      ['setTransform', [1.5 * 0.1, 0, 0, 1.5 * 0.1, 60, -30]],
+    ]);
+  });
+
+  test('every card and hub, each line, and each loop once, in the order the page has them', () => {
+    for (const k of [0.05, 0.3]) {
+      const { of, log } = paint(k);
+      const boxes = k < NAMES_ZOOM ? cardsOf(log).map((card) => card.box) : of('roundRect').map((e) => e.args.slice(0, 4));
+      expect(boxes).toEqual(board.nodes.map(box));
+      expect(lines(log)).toHaveLength(board.edges.length);
+      expect(of('bezierCurveTo')).toHaveLength(1);
+      // Cards cover the lines, never the other way round.
+      expect(lines(log).at(-1)!.i).toBeLessThan(log.findIndex((e) => e.call === 'fillRect' || e.call === 'roundRect'));
+    }
+  });
+
+  test('a line runs where its element does: from border to border, by its bend', () => {
+    const drawn = drawnOf(board);
+    const { log } = paint(0.05);
+    const paths = drawn.edges.map(({ geometry }) => geometry.path.match(/-?[\d.]+(e-?\d+)?/g)!.map(Number));
+    for (const path of paths) {
+      const same = lines(log).find(({ points }) => points.length === path.length && points.every((n, i) => Math.abs(n - path[i]) < 0.001));
+      expect([path, !!same]).toEqual([path, true]);
+    }
+    expect(paths.some((path) => path.length === 6)).toBe(true); // a bent one was among them
+  });
+
+  test('more lines than one stroke takes: none is lost', () => {
+    const many = boardOf({ a: [0, 0], b: [600, 0] }, Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`l${i}`, ['a', 'b']])));
+    const { log } = paint(0.05, { of: many });
+    // A line counts once it is followed by a stroke, before the next path begins.
+    let [open, stroked] = [0, 0];
+    for (const [i, { call }] of log.entries()) {
+      if (isLine(log, i)) open++;
+      else if (call === 'stroke') [stroked, open] = [stroked + open, 0];
+      else if (call === 'beginPath') open = 0;
+    }
+    expect(stroked).toBe(200);
+  });
+
+  test('names, arrowheads, dashes and dots only where they can be seen', () => {
+    const near = paint(NAMES_ZOOM);
+    expect(near.of('fillText').map((e) => String(e.args[0])).sort()).toEqual(['a', 'b', 'c', 'd', 'hub']);
+    expect(near.of('closePath')).toHaveLength(5); // the five links; a spoke has no arrow
+    expect(near.of('arc')).toHaveLength(board.edges.length + 1);
+    expect(near.of('stroke').some((e) => e.dash.length > 0)).toBe(true);
+    const far = paint(NAMES_ZOOM - 0.01);
+    for (const call of ['fillText', 'closePath', 'arc', 'roundRect']) expect(far.of(call)).toHaveLength(0);
+    expect(far.of('stroke').some((e) => e.dash.length > 0)).toBe(false);
+  });
+
+  test('nothing gets thinner than can be seen, however far out', () => {
+    for (const k of [MIN_ZOOM, 0.05, 0.1, 0.3]) for (const { width } of paint(k, { active: 'a' }).of('stroke')) expect(width * k).toBeGreaterThanOrEqual(0.44);
+    for (const k of [MIN_ZOOM, 0.05, 0.1]) for (const { border } of cardsOf(paint(k).log)) expect(border * k).toBeGreaterThanOrEqual(0.75 - 1e-9);
+    for (const { width } of paint(MIN_ZOOM).of('stroke')) expect(width * MIN_ZOOM).toBeGreaterThanOrEqual(0.6 - 1e-9);
+  });
+
+  test('the selected card or relation has the accent colour, and nothing else does', () => {
+    const accents = (active: string) => paint(0.05, { active }).of('stroke').filter((e) => e.stroke === 'accent');
+    // A stroke with no lines in it is asked for too, for the selected relation's: it draws nothing.
+    const none = accents('').length;
+    expect(accents('a')).toHaveLength(none);
+    expect(cardsOf(paint(0.05, { active: 'a' }).log).map((card) => card.colour === 'accent')).toEqual(board.nodes.map((node) => node.id === 'a'));
+    expect(cardsOf(paint(0.05).log).some((card) => card.colour === 'accent')).toBe(false);
+    const link = paint(0.05, { active: 'link' });
+    const index = link.log.findIndex((e) => e.call === 'stroke' && e.stroke === 'accent');
+    expect(isLine(link.log, index - 1)).toBe(true);
+    expect(accents('loop')).toHaveLength(none + 1);
+  });
+
+  test('faint lines never leave the cards faint', () => {
+    const { log } = paint(0.05);
+    expect(cardsOf(log)).toHaveLength(board.nodes.length);
+    expect(cardsOf(log).flatMap((card) => card.alphas).every((alpha) => alpha === 1)).toBe(true);
+  });
+
+  test('cards past the view aren’t painted; one half in it is', () => {
+    const wide = boardOf({ in: [100, 100], half: [-100, 0], past: [9000, 0], above: [0, -500] });
+    expect(paint(0.3, { of: wide }).of('fillText').map((e) => String(e.args[0]))).toEqual(['in', 'half']);
+  });
+
+  test('lines, arrowheads, dots and loops past the view aren’t painted; a line across it is', () => {
+    const spread = boardOf(
+      { west: [-5000, 200], east: [9000, 200], a: [100, 100], b: [500, 100], up: [100, -9000], up2: [900, -9000] },
+      { across: ['west', 'east'], near: ['a', 'b'], out: ['up', 'up2'], self: ['up', 'up'] },
+    );
+    const { of, log } = paint(0.3, { of: spread });
+    expect(lines(log)).toHaveLength(2);
+    expect(of('closePath')).toHaveLength(1); // the tip of the one across is past the view
+    expect(of('bezierCurveTo')).toHaveLength(0);
+    expect(of('arc').every(({ args }) => (args[1] as number) > -100)).toBe(true);
+  });
+
+  test('many arrowheads: none is lost, and never all in one path, which is slow', () => {
+    const many = boardOf({ a: [0, 0], b: [600, 0] }, Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`l${i}`, ['a', 'b']])));
+    const { log } = paint(0.2, { of: many });
+    let [open, most, filled] = [0, 0, 0];
+    for (const { call } of log) {
+      if (call === 'closePath') open++;
+      else if (call === 'fill') [filled, most, open] = [filled + open, Math.max(most, open), 0];
+      else if (call === 'beginPath') open = 0;
+    }
+    expect(filled).toBeGreaterThan(100);
+    expect(filled).toBe(lines(log).filter(({ points }) => points.at(-1)! > -100).length);
+    expect(most).toBeLessThanOrEqual(64);
+  });
+
+  test('a name is kept inside its card', () => {
+    const long = boardOf({ ['x'.repeat(300)]: [0, 0] });
+    const [{ args }] = paint(0.3, { of: long }).of('fillText') as unknown as Array<{ args: [string, number, number, number] }>;
+    expect(args[0].length).toBeLessThan(30);
+    const at: Point = { x: args[1], y: args[2] };
+    expect([at.x + args[3] <= 200, at.y < 76]).toEqual([true, true]);
+  });
+});

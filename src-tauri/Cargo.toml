@@ -1,0 +1,52 @@
+# AxiomForge desktop app (Stage 1): the Tauri v2 shell around the Vite frontend. The graph rules stay
+# in TypeScript (decision #48); the `store` crate owns the SQLite schema, queries and transactions.
+[package]
+name = "axiomforge"
+version = "0.1.0"
+edition = "2024"
+description = "AxiomForge desktop app"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+axiomforge-store = { path = "store" }
+serde = { version = "1.0.229", features = ["derive"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+
+# The versions tauri itself uses: the webview's own menu (src/text_menu.rs).
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
+[workspace]
+resolver = "3"
+members = ["store"]
+
+# Dev builds (`bun tauri dev`, `bun test`) still optimize SQLite, serde and the store crate: debug
+# builds of them are ~10x slower at turning thousands of rows into JSON. Only these: optimizing
+# every dependency made each debug build (cargo test in CI) cost nearly a release build.
+[profile.dev.package.axiomforge-store]
+opt-level = 2
+
+[profile.dev.package.rusqlite]
+opt-level = 2
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.dev.package.serde]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2
+
+[profile.dev.package.itoa]
+opt-level = 2
+
+[profile.dev.package.memchr]
+opt-level = 2

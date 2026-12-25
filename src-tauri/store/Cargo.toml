@@ -1,0 +1,20 @@
+[package]
+name = "axiomforge-store"
+version = "0.1.0"
+edition = "2024"
+description = "AxiomForge SQLite storage: schema, migrations, queries and atomic commits (decision #48)"
+publish = false
+
+[lib]
+name = "axiomforge_store"
+# rlib for the Tauri app; cdylib so `bun test` can run the store contract on this code (bun:ffi).
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+# hooks: tests count the steps a query takes (progress_handler).
+rusqlite = { version = "0.43.0", features = ["bundled", "hooks"] }

@@ -1,0 +1,195 @@
+// What the whiteboard draws: cards, hubs, edges, labels and loops, in world coordinates. Each piece
+// is drawn again only when it changed, so dragging a card or panning costs the same on any board
+// (docs/architecture/canvas.md#large-boards). The rules are in board.ts; what happens on a click or
+// a drag, in Whiteboard.tsx.
+
+import { memo, useMemo, type KeyboardEvent, type PointerEvent } from 'react';
+import type { BoardEntity } from '../store/interface';
+import { loopGeometry, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
+import type { DrawnBoard } from './visibleBoard';
+
+/** Never change while the board shows, so a piece isn't drawn again for them. */
+export interface BoardActions {
+  select: (id: string) => void;
+  open: (id: string) => void;
+  nodeDown: (event: PointerEvent<HTMLDivElement>, node: BoardNode) => void;
+  nodeMove: (event: PointerEvent<HTMLDivElement>) => void;
+  nodeUp: (event: PointerEvent<HTMLDivElement>, node: BoardNode) => void;
+  nodeCancel: (event: PointerEvent<HTMLDivElement>) => void;
+  nodeKey: (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => void;
+  remove: (node: BoardNode) => void;
+  showHidden: (hub: BoardNode) => void;
+  expand: (edge: BoardEdge, at: Point) => void;
+}
+
+interface BoardLayerProps {
+  drawn: DrawnBoard;
+  /** Highlighted: the selected entity, and the relation focused in the Inspector. */
+  selectedId: string | null;
+  focusId: string | null;
+  /** Outlined: what the open menu is for, by its data-board-id. */
+  menuId: string | null;
+  /** Over a painted board (FarLayer.tsx): too small to read, so what is pointed at says its name. */
+  far: boolean;
+  actions: BoardActions;
+}
+
+export const BoardLayer = memo(function BoardLayer({ drawn, selectedId, focusId, menuId, far, actions }: BoardLayerProps) {
+  const highlighted = (id: string) => id === selectedId || id === focusId;
+  return (
+    <>
+      <svg className="canvas-edges" width="1" height="1" aria-hidden="true">
+        <defs>
+          <marker id="af-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" className="arrow-head" />
+          </marker>
+        </defs>
+        {drawn.edges.map(({ edge, geometry }) => (
+          <EdgeLine key={edge.id} edge={edge} geometry={geometry} active={highlighted(edge.relationId)} />
+        ))}
+        {drawn.loops.map(({ loop, node }) => (
+          <LoopLine key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} />
+        ))}
+      </svg>
+      {drawn.labels.map(({ edge, geometry }) => (
+        <EdgeLabel key={edge.id} edge={edge} geometry={geometry} active={highlighted(edge.relationId)} asked={edge.id === menuId} far={far} actions={actions} />
+      ))}
+      {drawn.loops.map(({ loop, node }) => (
+        <LoopLabel key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} asked={loop.id === menuId} far={far} actions={actions} />
+      ))}
+      {drawn.nodes.map((node) => (
+        <NodeView key={node.id} node={node} active={highlighted(node.id)} asked={node.id === menuId} far={far} actions={actions} />
+      ))}
+    </>
+  );
+});
+
+const EdgeLine = memo(function EdgeLine({ edge, geometry, active }: { edge: BoardEdge; geometry: EdgeGeometry; active: boolean }) {
+  return (
+    <path d={geometry.path} className={`edge edge-${edge.kind}${active ? ' active' : ''}`} markerEnd={edge.directed ? 'url(#af-arrow)' : undefined} />
+  );
+});
+
+const LoopLine = memo(function LoopLine({ loop, node, active }: { loop: BoardLoop; node: BoardNode; active: boolean }) {
+  return <path d={loopGeometry(node, loop.index).path} className={`edge edge-loop${active ? ' active' : ''}`} markerEnd="url(#af-arrow)" />;
+});
+
+interface EdgeLabelProps {
+  edge: BoardEdge;
+  geometry: EdgeGeometry;
+  active: boolean;
+  asked: boolean;
+  far: boolean;
+  actions: BoardActions;
+}
+
+/** A tooltip, after the name of a piece too small to read. */
+const tipOf = (far: boolean, name: string, tip: string) => (far && name ? `${name}\n${tip}` : tip);
+
+const EdgeLabel = memo(function EdgeLabel({ edge, geometry: { mid }, active, asked, far, actions }: EdgeLabelProps) {
+  const bare = edge.label === '';
+  return (
+    <div
+      className={`edge-label ${edge.kind}${bare ? ' bare' : ''}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
+      style={{ left: mid.x, top: mid.y }}
+      data-board-id={edge.id}
+    >
+      <button onClick={() => actions.select(edge.relationId)} title={tipOf(far, edge.label, edge.kind === 'spoke' ? 'Select relation' : 'Select link')}>
+        {bare ? <span className="dot" aria-label="Select link" /> : edge.label}
+      </button>
+      {edge.expandable && (
+        <button className="expand" onClick={() => actions.expand(edge, mid)} title="Show as a hub card" aria-label="Show as a hub card">
+          ⤢
+        </button>
+      )}
+    </div>
+  );
+});
+
+const LoopLabel = memo(function LoopLabel({ loop, node, active, asked, far, actions }: { loop: BoardLoop; node: BoardNode; active: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
+  const { label } = loopGeometry(node, loop.index);
+  return (
+    <button
+      className={`loop-label${loop.label ? '' : ' bare'}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
+      style={{ left: label.x, top: label.y }}
+      onClick={() => actions.select(loop.relationId)}
+      title={tipOf(far, loop.label, 'Select self-link')}
+      data-board-id={loop.id}
+    >
+      {loop.label || '↻'}
+    </button>
+  );
+});
+
+const NodeView = memo(function NodeView({ node, active, asked, far, actions }: { node: BoardNode; active: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
+  return (
+    <div
+      className={`board-node ${node.shape}${node.placed ? '' : ' auto'}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
+      style={{ left: node.x, top: node.y, width: node.w, height: node.h }}
+      data-board-id={node.id}
+      tabIndex={0}
+      role="button"
+      aria-label={node.label}
+      title={tipOf(
+        far,
+        node.label,
+        node.shape === 'hub'
+          ? node.placed
+            ? 'Click to select · double-click to open · drag to move'
+            : 'Shown for its members · click to select · double-click to open · drag to pin it here'
+          : 'Click to select · double-click to open',
+      )}
+      onPointerDown={(e) => actions.nodeDown(e, node)}
+      onPointerMove={actions.nodeMove}
+      onPointerUp={(e) => actions.nodeUp(e, node)}
+      onPointerCancel={actions.nodeCancel}
+      onDoubleClick={() => actions.open(node.id)}
+      onKeyDown={(e) => actions.nodeKey(e, node)}
+    >
+      {node.shape === 'card' ? <CardBody node={node} /> : <span className="hub-label">{node.label}</span>}
+      {node.hidden.length > 0 && (
+        <button className="hidden-badge" onClick={() => actions.showHidden(node)} title="Place the hidden members on the board">
+          +{node.hidden.length} hidden
+        </button>
+      )}
+      {(node.placed || node.hideOnRemove) && (
+        <button
+          className="node-remove"
+          onClick={() => actions.remove(node)}
+          aria-label={`${node.hideOnRemove ? 'Hide' : 'Remove'} ${node.label} ${node.hideOnRemove ? 'on' : 'from'} the board`}
+          title={
+            node.hideOnRemove
+              ? 'Hide on this board (keeps the relation; drag it from the list to show it again)'
+              : node.shape === 'hub'
+                ? 'Remove from board (keeps the relation)'
+                : 'Remove from board (keeps the note)'
+          }
+        >
+          ×
+        </button>
+      )}
+    </div>
+  );
+});
+
+function CardBody({ node }: { node: BoardNode }) {
+  const snippet = useMemo(() => cardSnippet(node.entity), [node.entity]);
+  return (
+    <>
+      <span className="card-title">{node.label}</span>
+      {snippet && <span className="card-snippet muted">{snippet}</span>}
+    </>
+  );
+}
+
+/**
+ * Body text under the card's name (without the first line when that line is the name). Links read
+ * as their targets' names, from the store's plainText (docs/architecture/linking.md#link-names).
+ */
+function cardSnippet(entity: BoardEntity): string {
+  const lines = entity.plainText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return (entity.title?.trim() ? lines : lines.slice(1)).join(' ');
+}

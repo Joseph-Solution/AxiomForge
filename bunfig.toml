@@ -1,0 +1,3 @@
+[test]
+# tests/setup.ts gives every test file its time limit (docs/guides/bug-record.md).
+preload = ["./tests/setup.ts"]

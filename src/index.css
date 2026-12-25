@@ -1,0 +1,95 @@
+/* AxiomForge theme tokens. Components use these variables only. */
+:root {
+  color-scheme: light;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --surface-muted: #efefec;
+  --border: #dddcd7;
+  --text: #1f1f1d;
+  --text-muted: #6b6a65;
+  --accent: #3b5bdb;
+  --accent-contrast: #ffffff;
+  --danger: #c92a2a;
+  --relation: #7048e8;
+  --match: #ffec99;
+  --match-current: #ffc078;
+  --radius: 8px;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #161615;
+    --surface: #1f1f1e;
+    --surface-muted: #2a2a28;
+    --border: #3a3936;
+    --text: #ecebe7;
+    --text-muted: #a3a29c;
+    --accent: #748ffc;
+    --accent-contrast: #10131f;
+    --danger: #ff8787;
+    --relation: #b197fc;
+    --match: #5c4a12;
+    --match-current: #a3570a;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #161615;
+  --surface: #1f1f1e;
+  --surface-muted: #2a2a28;
+  --border: #3a3936;
+  --text: #ecebe7;
+  --text-muted: #a3a29c;
+  --accent: #748ffc;
+  --accent-contrast: #10131f;
+  --danger: #ff8787;
+  --relation: #b197fc;
+  --match: #5c4a12;
+  --match-current: #a3570a;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+button {
+  font: inherit;
+  color: var(--accent-contrast);
+  background: var(--accent);
+  border: 0;
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button.ghost {
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+button.danger {
+  color: var(--danger);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}

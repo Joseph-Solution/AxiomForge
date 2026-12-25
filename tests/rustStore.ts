@@ -1,0 +1,77 @@
+// Loads the Rust SQLite crate (src-tauri/store) through bun:ffi, so the store contract runs on the
+// same Rust code the Tauri app uses. Builds the crate first; needs Rust (see getting-started).
+
+import { afterAll } from 'bun:test';
+import { CString, dlopen, FFIType, suffix, type Pointer } from 'bun:ffi';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { SqliteRequest, SqliteResponse, SqliteTransport } from '../src/store/tauriSqliteStore';
+
+const workspace = resolve(import.meta.dir, '../src-tauri');
+// Its own target folder: the build never waits on (or locks a DLL for) `bun tauri dev`'s build.
+const targetDir = join(workspace, 'target', 'bun-ffi');
+
+function buildCrate(): string {
+  const build = Bun.spawnSync(['cargo', 'build', '--quiet', '-p', 'axiomforge-store', '--target-dir', targetDir], {
+    cwd: workspace,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`cargo build of src-tauri/store failed:\n${build.stderr.toString()}`);
+  }
+  const file = process.platform === 'win32' ? `axiomforge_store.${suffix}` : `libaxiomforge_store.${suffix}`;
+  return join(targetDir, 'debug', file);
+}
+
+const lib = dlopen(buildCrate(), {
+  axiomforge_store_open: { args: [FFIType.cstring], returns: FFIType.ptr },
+  axiomforge_store_call: { args: [FFIType.ptr, FFIType.cstring], returns: FFIType.ptr },
+  axiomforge_string_free: { args: [FFIType.ptr], returns: FFIType.void },
+  axiomforge_store_close: { args: [FFIType.ptr], returns: FFIType.void },
+});
+
+const cstring = (value: string) => Buffer.from(`${value}\0`, 'utf8');
+
+/** Every database still open, closed before the temporary folders are removed. */
+const openDatabases = new Set<() => void>();
+
+/** Opens the database file at `path` (created and migrated on first open). */
+export function openRustDatabase(path: string): SqliteTransport {
+  let handle: Pointer | bigint | null = lib.symbols.axiomforge_store_open(cstring(path));
+  if (!handle) throw new Error(`Could not open SQLite database at ${path}`);
+  const close = () => {
+    if (handle) lib.symbols.axiomforge_store_close(handle);
+    handle = null;
+    openDatabases.delete(close);
+  };
+  openDatabases.add(close);
+  return {
+    async call(request: SqliteRequest): Promise<SqliteResponse> {
+      if (!handle) return { ok: false, error: 'store is closed' };
+      const reply = lib.symbols.axiomforge_store_call(handle, cstring(JSON.stringify(request)));
+      if (!reply) throw new Error('axiomforge_store_call returned null');
+      try {
+        return JSON.parse(new CString(reply).toString()) as SqliteResponse;
+      } finally {
+        lib.symbols.axiomforge_string_free(reply);
+      }
+    },
+    close,
+  };
+}
+
+/**
+ * A temporary directory for a test file's databases. After its tests, every database still open is closed
+ * (Windows can't delete an open file) and the directory removed. That is some hundreds of databases, 2 s
+ * locally and more than 5 s on a slow runner, so it has a limit of its own, longer than that of tests/setup.ts.
+ */
+export function tempDatabaseDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'axiomforge-test-'));
+  afterAll(() => {
+    for (const close of [...openDatabases]) close();
+    rmSync(dir, { recursive: true, force: true });
+  }, 60_000);
+  return dir;
+}

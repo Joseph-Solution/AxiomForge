@@ -1,0 +1,191 @@
+// How long the whiteboard takes to open, drag, pan and zoom as it grows, zoomed in and with everything in
+// view: the median and the slowest steps (P95). Results: docs/architecture/canvas.md (Large boards).
+//
+//   bun run bench:board                  # 1,000, 5,000 and 10,000 cards, each with twice as many connections, in a browser
+//   bun run bench:board desktop 10000    # the release desktop app (bun tauri build --no-bundle first)
+//
+// Run nothing heavy beside it. It works on any board that keeps .canvas-viewport, .canvas-world and Fit: it finds
+// the cards by where they were put, not by what the page draws.
+
+import { launchBrowser, launchDesktop, type Platform } from '../e2e/targets';
+import { reload, waitReady } from '../e2e/flows';
+import { COLUMN, ROW, VIEW_ID, boardRows } from '../e2e/boardRows';
+import { sleep, type Page } from '../e2e/cdp';
+
+type Rows = ReturnType<typeof boardRows>;
+/** Enough steps for a P95; a board that is very slow stops at the time limit, with a third of them. */
+const STEPS = 60;
+const STEPS_MS = 5000;
+const OPENS = 3;
+const args = process.argv.slice(2);
+const platform: Platform = args.includes('desktop') ? 'desktop' : 'browser';
+const sizes = args.map(Number).filter((n) => n > 0);
+
+/** What the board before this one had, to take out first (desktop). */
+let before: Rows | null = null;
+
+/** Straight into the store of the app that is running, in place of the last board's; it must reload to see them. */
+async function putRows(page: Page, rows: Rows): Promise<void> {
+  if (platform === 'browser') {
+    return page.evaluate(`new Promise((resolve, reject) => {
+      const rows = ${JSON.stringify(rows)};
+      const open = indexedDB.open('axiomforge');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction(Object.keys(rows), 'readwrite');
+        for (const [table, list] of Object.entries(rows)) {
+          tx.objectStore(table).clear();
+          for (const row of list) tx.objectStore(table).put(row);
+        }
+        tx.oncomplete = () => { open.result.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+    })`);
+  }
+  const none = { entities: [], deletedEntities: [], roles: [], deletedRoles: [], views: [], deletedViews: [], placements: [], deletedPlacements: [], placementStamps: [], meta: [], folders: [], deletedFolders: [], entityFolders: [] };
+  const ids = (list: object[] = []) => (list as Array<{ id: string }>).map(({ id }) => id);
+  const writes = [['deletedRoles', ids(before?.roles)], ['deletedEntities', ids(before?.entities)], ['entities', rows.entities], ['roles', rows.roles], ['placements', rows.placements]] as const;
+  before = rows;
+  for (const [table, list] of writes) {
+    for (let i = 0; i < list.length; i += 4000) {
+      const request = { op: 'commit', expectedVersion: null, writes: { ...none, [table]: list.slice(i, i + 4000) } };
+      const reply = JSON.parse(await page.evaluate<string>(`window.__TAURI_INTERNALS__.invoke('store_call', { request: ${JSON.stringify(JSON.stringify(request))} })`));
+      if (!reply.ok) throw new Error(`the rows were refused: ${JSON.stringify(reply)}`);
+    }
+  }
+}
+
+/** How many cards are no longer where the board put them, as the store has it. */
+const MOVED = (viewId: string) => {
+  const off = `(rows) => rows.filter((p) => p.x % ${COLUMN} || p.y % ${ROW}).length`;
+  return platform === 'browser'
+    ? `new Promise((resolve, reject) => {
+        const open = indexedDB.open('axiomforge');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const all = open.result.transaction('placements').objectStore('placements').getAll();
+          all.onsuccess = () => { open.result.close(); resolve((${off})(all.result)); };
+        };
+      })`
+    : `window.__TAURI_INTERNALS__.invoke('store_call', { request: ${JSON.stringify(JSON.stringify({ op: 'queryPlacements', viewId }))} }).then((reply) => (${off})(JSON.parse(reply).data))`;
+};
+
+/** `median / P95` of some times. */
+function spread(times: number[]): string {
+  const sorted = [...times].sort((a, b) => a - b);
+  const at = (share: number) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * share) - 1)].toFixed(0);
+  return `${at(0.5)} / ${at(0.95)}`;
+}
+
+async function measureBoard(page: Page, viewId: string, cards: number): Promise<void> {
+  await putRows(page, boardRows(viewId, cards));
+  await reload(page);
+  await waitReady(page);
+  await sleep(500);
+  const frame = () => page.evaluate('new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))');
+  const view = () =>
+    page.evaluate<{ left: number; top: number; width: number; height: number; x: number; y: number; k: number }>(`(() => {
+      const r = document.querySelector('.canvas-viewport').getBoundingClientRect();
+      const m = new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform);
+      return { left: r.left, top: r.top, width: r.width, height: r.height, x: m.e, y: m.f, k: m.a };
+    })()`);
+
+  /** From the click to the frame that shows the board, a few times over. */
+  const openings = async () => {
+    const times: number[] = [];
+    for (let i = 0; i < OPENS; i++) {
+      await page.click('.view-switch button', 'Editor');
+      await page.waitFor(`!document.querySelector('.canvas-viewport')`, 'the editor');
+      await sleep(150);
+      times.push(
+        await page.evaluate<number>(`new Promise((resolve) => {
+          const began = performance.now();
+          [...document.querySelectorAll('.view-switch button')].find((b) => b.textContent.includes('Whiteboard')).click();
+          const look = () => (document.querySelector('.canvas-world > *') ? setTimeout(() => resolve(performance.now() - began), 0) : requestAnimationFrame(look));
+          requestAnimationFrame(look);
+        })`),
+      );
+      await sleep(150);
+    }
+    return times;
+  };
+  /** The time of each of many input events, up to the frame that shows it. */
+  const steps = async (step: (i: number) => Promise<void>) => {
+    const times: number[] = [];
+    const began = performance.now();
+    for (let i = 0; i < STEPS && (i < STEPS / 3 || performance.now() - began < STEPS_MS); i++) {
+      const start = performance.now();
+      await step(i);
+      await frame();
+      times.push(performance.now() - start);
+    }
+    return times;
+  };
+  let drags = 0;
+  const drag = async () => {
+    const moved = await page.evaluate<number>(MOVED(viewId));
+    const v = await view();
+    // The card nearest to the middle of the view, or one to its left for each drag before: those have moved theirs.
+    const columns = Math.ceil(Math.sqrt(cards));
+    const world = { x: (v.width / 2 - v.x) / v.k, y: (v.height / 2 - v.y) / v.k };
+    const column = Math.min(columns - 1, Math.max(0, Math.round((world.x - 100) / COLUMN) - drags++));
+    const row = Math.min(Math.floor((cards - 1) / columns) - 1, Math.max(0, Math.round((world.y - 38) / ROW)));
+    // Its lower left part: labels lie on the middles of the lines, hubs between cards.
+    const from = { x: v.left + v.x + (column * COLUMN + 40) * v.k, y: v.top + v.y + (row * ROW + 60) * v.k };
+    await page.mouse('mouseMoved', from, { button: 'none' });
+    await page.mouse('mousePressed', from);
+    const times = await steps((i) => page.mouse('mouseMoved', { x: from.x + 6 + i, y: from.y + i / 2 }));
+    // The drop is a write, so the board reloads: the longest the page stands still meanwhile.
+    await page.evaluate(`(() => {
+      window.__pause = 0;
+      let last = performance.now();
+      const until = last + 1500;
+      const tick = () => {
+        const now = performance.now();
+        window.__pause = Math.max(window.__pause, now - last);
+        last = now;
+        if (now < until) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    })()`);
+    await page.mouse('mouseReleased', { x: from.x + 6 + times.length, y: from.y + times.length / 2 });
+    await sleep(1600);
+    const after = await view();
+    if (after.x !== v.x || after.y !== v.y) throw new Error('the drag moved the board, not a card');
+    if ((await page.evaluate<number>(MOVED(viewId))) !== moved + 1) throw new Error('the drag moved no card, or more than one');
+    return { times, pause: await page.evaluate<number>('window.__pause') };
+  };
+  const measure = async (where: string) => {
+    const opened = await openings();
+    const v = await view();
+    const middle = { x: v.left + v.width / 2, y: v.top + v.height / 2 };
+    const dragged = await drag();
+    const panned = await steps((i) => page.wheel(middle, i % 20 < 10 ? 40 : -40));
+    const zoomed = await steps((i) => page.wheel(middle, i % 20 < 10 ? 20 : -20, 2));
+    const elements = await page.evaluate<number>(`document.querySelectorAll('.canvas-world *').length`);
+    console.log(`| ${cards} | ${where}, ${(v.k * 100).toFixed(1)}% | ${spread(opened)} | ${spread(dragged.times)} | ${dragged.pause.toFixed(0)} | ${spread(panned)} | ${spread(zoomed)} | ${elements} |`);
+  };
+  await measure('zoomed in');
+  await page.click('.zoom-controls button', 'Fit');
+  await sleep(500); // kept with the database by now
+  await measure('everything in view');
+  // As far out as names and arrowheads are painted, near enough: the most there is to paint of the part in view.
+  const v = await view();
+  await page.wheel({ x: v.left + v.width / 2, y: v.top + v.height / 2 }, -Math.log(0.2 / v.k) / 0.002, 2);
+  await sleep(500);
+  await measure('with names');
+  await page.click('.zoom-controls .zoom-level');
+  await sleep(500);
+}
+
+const target = await (platform === 'browser' ? launchBrowser() : launchDesktop());
+try {
+  await waitReady(target.page);
+  const viewId = await target.page.evaluate<string>(VIEW_ID[platform]);
+  console.log(`${platform}; ms, median / P95`);
+  console.log('| Cards | View | Open | Drag a card | Pause after the drop | Pan | Zoom | Elements |\n| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  // Smallest first: a board is put over the one before it.
+  for (const cards of (sizes.length > 0 ? sizes : [1000, 5000, 10000]).sort((a, b) => a - b)) await measureBoard(target.page, viewId, cards);
+} finally {
+  await target.stop();
+}
