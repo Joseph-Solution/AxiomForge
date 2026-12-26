@@ -8,6 +8,7 @@ import {
   SAVE_MS,
   blockIdExists,
   blockIdOf,
+  busyDatabase,
   chipsAre,
   clickUndo,
   deleteNote,
@@ -375,7 +376,7 @@ export const linkingAndPasteFlows: Flow[] = [
 
   {
     id: 'F30',
-    name: 'two tabs on one note: a save from the tab that missed the other’s save keeps both versions',
+    name: 'two tabs on one note: a save from the tab that missed the other’s save keeps both versions, with what is typed while the copy is saved',
     platforms: ['browser'],
     async run(target) {
       const { page } = target;
@@ -392,7 +393,14 @@ export const linkingAndPasteFlows: Flow[] = [
         await page.type(' A');
         await sleep(SAVE_MS); // saved from the first tab
         await focusBodyEnd(tab);
+        // The first tab holds the database, so what follows is typed while the stale save waits, then
+        // while the copy's next write does.
+        await busyDatabase(tab, page, 3000);
         await tab.type(' B'); // the second tab still shows "start"
+        await sleep(SAVE_MS);
+        await tab.type(' X');
+        await busyDatabase(tab, page, 3000); // begins once the stale save has landed, ahead of that write
+        await tab.type(' Y');
         await tab.waitFor(
           `document.querySelector('.toast-error')?.textContent.includes('E2E Twin tabs (conflict copy)')`,
           'the notice naming the conflict copy',
@@ -410,7 +418,7 @@ export const linkingAndPasteFlows: Flow[] = [
       await selectNote(page, 'E2E Twin tabs');
       await page.waitFor(`document.querySelector('${EDITOR}')?.textContent === 'start A C'`, 'the note: the first tab’s save, then the second tab’s later edit');
       await selectNote(page, 'E2E Twin tabs (conflict copy)');
-      await page.waitFor(`document.querySelector('${EDITOR}')?.textContent === 'start B'`, 'the copy: the second tab’s version');
+      await page.waitFor(`document.querySelector('${EDITOR}')?.textContent === 'start B X Y'`, 'the copy: the second tab’s version, all of it');
     },
   },
   {

@@ -73,6 +73,11 @@ export class SaveScheduler<T> {
     return this.dirty || this.failed !== null;
   }
 
+  /** Pending, or in a save that waits or runs: not all of it is known to be stored. */
+  get busy(): boolean {
+    return this.pending || this.waiting !== null || this.running !== null;
+  }
+
   /** Mark dirty and (re)start the debounce timer. */
   schedule(): void {
     this.dirty = true;
@@ -151,7 +156,7 @@ export class SaveScheduler<T> {
     // Keep a failed value for retry, unless newer edits replace it.
     if (failure && !this.waiting && !this.dirty) this.failed = { value: save.value };
     // Still listed while anything is unsaved, so flushPendingSaves() keeps waiting for it.
-    if (!this.waiting && !this.pending) unsaved.delete(this as SaveScheduler<unknown>);
+    if (!this.busy) unsaved.delete(this as SaveScheduler<unknown>);
     if (failure) {
       try {
         this.onError(failure.error);

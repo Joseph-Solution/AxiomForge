@@ -18,6 +18,7 @@ import { dropBlocks } from '../src/editor/blockRangeActions';
 import { BodyVersions } from '../src/editor/bodyVersions';
 import { chipRemapTransaction, STORE_SYNC_META } from '../src/editor/chipSync';
 import { CORE_EXTENSIONS } from '../src/editor/clearDocExt';
+import { ConflictCopy } from '../src/editor/conflictCopy';
 import { createEditorExtensions } from '../src/editor/extensions';
 import { blocksByIds } from '../src/editor/foldExt';
 import { NoteTimeline } from '../src/editor/noteTimeline';
@@ -160,24 +161,28 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
       const doc = json ? editor.schema.nodeFromJSON(json) : editor.schema.topNodeType.createAndFill()!;
       editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content).setMeta('addToHistory', false).setMeta(STORE_SYNC_META, true));
     };
+    let taken = loaded;
+    // A copy of BlockEditor's conflict handling: F83 guards the real call of startAllOver.
+    const conflict = new ConflictCopy(store, () => (closed ? taken : JSON.stringify(editor.getJSON())), (stored) => {
+      if (!closed) showStored(stored);
+      startAllOver();
+      versions.reset(stored);
+    });
     const scheduler = new SaveScheduler<string>({
       delayMs: 100_000_000, // only flushed
       snapshot: () => {
         const content = JSON.stringify(editor.getJSON());
         versions.took(content);
-        return content;
+        return (taken = content);
       },
       task: async (content) => {
+        if (conflict.id) return void (await conflict.fill());
         if (versions.isDiscarded(content)) return;
         const result = await store.saveContent(id, content, { baseVersions: versions.bases() });
         if (result.conflictCopyId) {
           conflicts.push(result.conflictCopyId);
-          const latest = JSON.stringify(editor.getJSON());
-          if (latest !== content) await store.saveContent(result.conflictCopyId, latest);
-          showStored(result.content);
-          startAllOver(); // A copy of BlockEditor's keepConflict: F83 guards the real call.
-          versions.reset(result.content);
-          return;
+          conflict.made(result.conflictCopyId, content, result.content);
+          return void (await conflict.fill());
         }
         versions.saved(content, result.content);
         if (!closed) {
@@ -213,7 +218,7 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
       flush: () => scheduler.flush(),
       // A copy of BlockEditor's: F82 guards that the real one says whether the blocks differ.
       show: (stored) => {
-        if (closed || scheduler.pending || versions.holds(stored)) return false;
+        if (closed || scheduler.busy || versions.holds(stored)) return false;
         const differ = blocksDiffer(editor.state.doc, stored);
         showChanged(stored);
         versions.reset(stored);

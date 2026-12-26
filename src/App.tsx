@@ -256,13 +256,21 @@ export default function App() {
     [reportError, select, setCenterView],
   );
 
+  /** Inspect a link, or the selection again (null): after pending edits are saved, as `select` does. */
+  const inspect = useCallback(
+    async (relationId: string | null) => {
+      if (await pendingSaved()) setFocusId(relationId);
+    },
+    [pendingSaved],
+  );
+
   // Chip click: inspect the relation. Ctrl/⌘-click: open the target note.
   const openLink = useCallback(
     (link: OpenLinkDetail) => {
       if (link.openTarget) void openInEditor(link.targetId, link.targetBlockId);
-      else setFocusId(link.relationId);
+      else void inspect(link.relationId);
     },
-    [openInEditor],
+    [inspect, openInEditor],
   );
 
   return (
@@ -363,7 +371,7 @@ export default function App() {
         selected={selected}
         editorOpen={centerView === 'editor'}
         focusId={focusId}
-        onInspect={setFocusId}
+        onInspect={(id) => void inspect(id)}
         onOpen={(id, blockId) => void openInEditor(id, blockId)}
         onOpenInEditor={(id) => void openInEditor(id)}
         onOpenLink={openLink}

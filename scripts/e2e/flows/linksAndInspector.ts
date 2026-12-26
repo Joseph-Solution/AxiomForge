@@ -259,7 +259,7 @@ export const linksAndInspectorFlows: Flow[] = [
   },
   {
     id: 'F84',
-    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was',
+    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was; typed in its notes while a save is slow, away and straight back, nothing is missing',
     platforms: BOTH,
     async run({ page, platform }) {
       await newNote(page, 'E2E Still target');
@@ -315,6 +315,31 @@ export const linksAndInspectorFlows: Flow[] = [
       await sleep(200);
       expect(!(await page.count('.inspector-pane .relation-view')), 'the link is shown as it was before, while nothing can be loaded');
       await editorShown();
+
+      // Typed in its notes while the database is busy, one save under way and the next waiting behind
+      // it, then away and straight back: an editor mounted between the two would not have the second.
+      const notes = '.inspector-editor .ProseMirror';
+      const noteText = () => page.evaluate<string>(`document.querySelector('${notes}')?.textContent ?? ''`);
+      await sleep(1500); // the database answers again
+      await page.click(notes);
+      // The store says what it wrote on a 0 ms timer. Said at once, a load that a save overtook is
+      // dropped (reloader.ts); here it is said late, after that load is shown.
+      await page.evaluate(`(() => {
+        const later = window.setTimeout;
+        window.e2eOnTime = () => void (window.setTimeout = later);
+        window.setTimeout = (run, ms, ...rest) => later(run, ms === 0 ? 1500 : ms, ...rest);
+      })()`);
+      await busyDatabase(page, platform === 'browser' ? page : null, 3000);
+      await page.type('typed');
+      await sleep(SAVE_MS);
+      await page.type(' on');
+      await sleep(SAVE_MS);
+      await page.clickAt(other);
+      await page.clickAt(first);
+      await sleep(3000); // past the hold: what is shown now is what stays
+      await page.evaluate('window.e2eOnTime()');
+      await editorShown();
+      expect((await noteText()) === 'typed on', `back at the link, its notes read “${await noteText()}”, not “typed on”`);
     },
   },
 ];

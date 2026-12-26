@@ -20,6 +20,7 @@ import { blockIdPluginKey } from './blockIdExt';
 import { revealBlock } from './blockReveal';
 import { STORE_SYNC_META, chipRemapTransaction } from './chipSync';
 import { CORE_EXTENSIONS } from './clearDocExt';
+import { ConflictCopy } from './conflictCopy';
 import { FindBar } from './FindBar';
 import { LinkMenu } from './LinkMenu';
 import { createEditorExtensions } from './extensions';
@@ -171,20 +172,24 @@ export const BlockEditor = memo(function BlockEditor({
     // Every save says which stored body it was made from, so a save from a window that missed
     // another window's save never overwrites it (docs/architecture/editor.md#save-pipeline).
     const versions = new BodyVersions(loadedContent);
+    let taken = loadedContent; // the last body taken: what there is to keep once the editor is closed
     const scheduler = new SaveScheduler<string>({
       snapshot: () => {
         const content = JSON.stringify(editor.getJSON());
         versions.took(content);
-        return content;
+        return (taken = content);
       },
       task: async (content) => {
+        // A copy still short of text (a write failed) is finished first: saving the note would make another.
+        if (conflict.id) return keepConflict();
         if (versions.isDiscarded(content)) return; // already kept in a conflict copy
         const result = await graphStore.saveContent(entityId, content, {
           baseVersions: versions.bases(),
           recreateAs: callbacks.current.recreateAs(),
         });
         if (result.conflictCopyId) {
-          await keepConflict(result.conflictCopyId, content, result.content);
+          conflict.made(result.conflictCopyId, content, result.content);
+          await keepConflict();
           return;
         }
         versions.saved(content, result.content);
@@ -200,22 +205,29 @@ export const BlockEditor = memo(function BlockEditor({
         callbacks.current.onSaved?.(result);
       },
       onError: (error) => callbacks.current.onError?.(error),
-      stage: (content) => graphStore.stageEdit({ entityId, content, baseVersions: versions.bases() }),
+      stage: (content) => {
+        // A save still running after a conflict holds text the copy has: staged, the next start would
+        // put it over the newer body this editor now shows.
+        if (!versions.isDiscarded(content)) graphStore.stageEdit({ entityId, content, baseVersions: versions.bases() });
+      },
     });
 
     /**
-     * Another tab or window saved this body after this editor loaded it, so the save went to a new note
-     * (`copyId`). Keystrokes typed meanwhile go there too; then the editor shows the stored body.
+     * Another tab or window saved this body after this editor loaded it, so the save went to a new note.
+     * Keystrokes typed meanwhile go there too; then the editor shows the stored body.
      */
-    const keepConflict = async (copyId: string, sent: string, stored: string) => {
-      if (!editor.isDestroyed) {
-        const latest = JSON.stringify(editor.getJSON());
-        if (latest !== sent) await graphStore.saveContent(copyId, latest);
-        showStored(stored);
-      }
-      // Other windows' blocks may have come or gone, so no editor's history holds (undo.md#moved-blocks).
-      startAllOver();
-      versions.reset(stored);
+    const conflict = new ConflictCopy(
+      graphStore,
+      () => (editor.isDestroyed ? taken : JSON.stringify(editor.getJSON())),
+      (stored) => {
+        if (!editor.isDestroyed) showStored(stored);
+        // Other windows' blocks may have come or gone, so no editor's history holds (undo.md#moved-blocks).
+        startAllOver();
+        versions.reset(stored);
+      },
+    );
+    const keepConflict = async () => {
+      const copyId = await conflict.fill();
       const copy = await graphStore.getEntity(copyId);
       callbacks.current.onError?.(
         new UserNotice(
@@ -305,8 +317,9 @@ export const BlockEditor = memo(function BlockEditor({
       },
       flush: () => scheduler.flush(),
       show: (stored) => {
-        // Typed in just now (it opened while the change ran): its save finds the body changed, and keeps both.
-        if (editor.isDestroyed || scheduler.pending || versions.holds(stored)) return false;
+        // Typed in just now (it opened while the change ran), or a save still running (replaced then, the
+        // typing would be in neither): its save finds the body changed, and keeps both.
+        if (editor.isDestroyed || scheduler.busy || versions.holds(stored)) return false;
         const differ = blocksDiffer(editor.state.doc, stored);
         showChanged(stored);
         versions.reset(stored);

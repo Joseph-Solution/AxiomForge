@@ -220,6 +220,20 @@ describe('SaveScheduler', () => {
     expect(s.pending).toBe(false);
   });
 
+  test('busy from the edit until it is stored, also while its save waits or runs, when nothing is pending', async () => {
+    const states: boolean[][] = [];
+    const note = () => states.push([s.pending, s.busy]);
+    const s: SaveScheduler<string> = new SaveScheduler({ snapshot: () => 'a', task: async () => void note(), delayMs: 1000 });
+    note();
+    s.schedule();
+    note();
+    const done = s.flush();
+    note(); // taken, and not started yet
+    await done;
+    note();
+    expect(states).toEqual([[false, false], [true, true], [false, true], [false, true], [false, false]]);
+  });
+
   /** A task that fails until `ok` is set, recording every attempt. */
   function flaky<T>() {
     const state = { ok: false, attempts: [] as T[], saved: [] as T[] };
