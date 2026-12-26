@@ -645,6 +645,7 @@ export const linksAndInspectorFlows: Flow[] = [
         await openTrash(tab);
         await tab.click(`[aria-label="Restore ${named}~"]`);
         await closeTrash(tab);
+        await selectNote(tab, `${named}~`); // listed again: the restore is written, and closing the tab can't cut it off
       } finally {
         await away.close();
       }
