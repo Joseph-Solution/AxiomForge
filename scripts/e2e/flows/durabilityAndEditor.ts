@@ -585,6 +585,8 @@ export const durabilityAndEditorFlows: Flow[] = [
 
       // The moved line was deleted in the other note: refused, and it says so.
       await moveTo('three', 'E2E Back target');
+      // The toast shows before the list re-sorts, and a click during the re-sort lands on the other row.
+      await page.waitFor(firstInList('E2E Back target'), 'the target moved to the top of the list');
       await selectNote(page, 'E2E Back target');
       await reads('p:target!|p:three!', 'the target with the line');
       await placeCaret(page, 'three', 'end');

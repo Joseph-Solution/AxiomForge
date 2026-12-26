@@ -57,9 +57,10 @@ export interface Target {
   armCloseWindow?(): Promise<() => Promise<number>>;
   /**
    * Browser only: a second tab on the app, sharing the first one's database and localStorage (as a
-   * user's second tab does). Close it with its `close()`.
+   * user's second tab does). Close it with its `close()`. It opens past the one-tab limit, so two
+   * writers stay testable; `guarded` opens it as a user's would be. `before` runs before the app.
    */
-  openSecondTab?(): Promise<{ page: Page; close(): Promise<void> }>;
+  openSecondTab?(options?: { guarded?: boolean; before?: string }): Promise<{ page: Page; close(): Promise<void> }>;
   stop(): Promise<void>;
 }
 
@@ -261,11 +262,15 @@ export async function launchBrowser(): Promise<Target> {
       return opened.map((t) => t.url);
     },
     recentOutput: () => '',
-    openSecondTab: async () => {
-      const response = await fetch(`http://127.0.0.1:${BROWSER_DEBUG_PORT}/json/new?${appUrl}`, { method: 'PUT' });
+    openSecondTab: async ({ guarded = false, before = '' } = {}) => {
+      const response = await fetch(`http://127.0.0.1:${BROWSER_DEBUG_PORT}/json/new?about:blank`, { method: 'PUT' });
       const tab = (await response.json()) as DevToolsTarget;
       const second = await Page.connect(tab.webSocketDebuggerUrl);
       await slowDown(second);
+      // Past the one-tab limit unless the flow is about it: only a test can set this before the app runs.
+      const source = `${guarded ? '' : 'window.__AXIOMFORGE_UNGUARDED__ = true;'}${before}`;
+      if (source) await second.send('Page.addScriptToEvaluateOnNewDocument', { source });
+      await second.send('Page.navigate', { url: appUrl });
       return {
         page: second,
         close: async () => {

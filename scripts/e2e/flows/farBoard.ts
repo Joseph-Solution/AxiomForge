@@ -36,6 +36,7 @@ async function onLargeBoard({ page, platform }: Target, check: () => Promise<voi
   try {
     await reload(page);
     await showWhiteboard(page);
+    await largeBoardLoaded(page);
     await check();
   } catch (error) {
     // Before the board goes: what is reported of a failed flow is the page after it.
@@ -52,6 +53,25 @@ async function onLargeBoard({ page, platform }: Target, check: () => Promise<voi
     await writeRows(page, rows, true);
     await reload(page);
   }
+}
+
+/**
+ * Waits until the large board's cards are loaded: zoomed out as far as it goes, they are painted. A **Fit** before
+ * that frames nothing and goes back to 100%. A turn of the wheel before the kept zoom is read is overwritten by
+ * it, so the wheel is turned until the board is painted. Then 100% again, where the board was.
+ */
+async function largeBoardLoaded(page: Page): Promise<void> {
+  const middle = await page.center('.canvas-viewport');
+  await eventually(
+    async () => {
+      await page.wheel(middle, 3000, CTRL);
+      return page.evaluate<boolean>(PAINTED);
+    },
+    (painted) => painted,
+    () => 'the large board was not loaded',
+  );
+  await page.click('.zoom-level');
+  await eventually(() => zoomOf(page), (k) => k === 1, (k) => `the board is at ${k}, not 100%`);
 }
 
 /** Where a place on the board is on the page, whatever draws it. */
@@ -176,6 +196,8 @@ export const farBoardFlows: Flow[] = [
         await showEditor(page);
         await page.evaluate(`(() => { const { getContext } = HTMLCanvasElement.prototype; HTMLCanvasElement.prototype.getContext = () => null; window.e2eAllowPainting = () => void (HTMLCanvasElement.prototype.getContext = getContext); })()`);
         await showWhiteboard(page);
+        // Loaded again: the zoom left above has this card in view.
+        await page.waitFor(`!!document.querySelector('[data-board-id="${ONE.id}"]')`, 'the large board loaded again');
         await page.click('.zoom-controls button', 'Fit');
         await eventually(() => drawnNodes(page), (n) => n > CARDS, (n) => `${n} cards are drawn on a page that can’t paint`);
         expect(!(await page.evaluate<boolean>(PAINTED)), 'an empty canvas was left over the board');

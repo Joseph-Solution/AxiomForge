@@ -13,6 +13,7 @@ import { linkingAndPasteFlows } from './flows/linkingAndPaste';
 import { linksAndInspectorFlows } from './flows/linksAndInspector';
 import { listSearchFoldersFlows } from './flows/listSearchFolders';
 import { movedBlocksFlows } from './flows/movedBlocks';
+import { oneTabFlows } from './flows/oneTab';
 import { outlineAndBlocksFlows } from './flows/outlineAndBlocks';
 import { startupAndTransferFlows } from './flows/startupAndTransfer';
 import { trashAndScaleFlows } from './flows/trashAndScale';
@@ -36,5 +37,6 @@ export const flows: Flow[] = [
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,
   ...contextMenusFlows,
+  ...oneTabFlows,
   ...desktopShellFlows,
 ];
