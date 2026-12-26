@@ -15,16 +15,18 @@ interface EntityPaneProps {
   reveal?: BlockRevealRequest | null;
   /** A block starts to move to the end of another note. */
   onMove?: (move: BlockMove, moved: Promise<MovedBlocks>) => void;
+  /** The user edited the title or the body. */
+  onEdit: () => void;
 }
 
-export function EntityPane({ entity, autofocus, onError, onOpenLink, reveal = null, onMove }: EntityPaneProps) {
+export function EntityPane({ entity, autofocus, onError, onOpenLink, reveal = null, onMove, onEdit }: EntityPaneProps) {
   return (
     <section className="pane editor-pane" aria-label="Editor">
       <div className="editor-meta">
         <span className={`kind kind-${entity.kind}`}>{entity.kind}</span>
         {entity.deletedAt != null && <span className="badge-deleted">deleted</span>}
       </div>
-      <EntityEditor entity={entity} autofocus={autofocus} onError={onError} onOpenLink={onOpenLink} reveal={reveal} onMove={onMove} />
+      <EntityEditor entity={entity} autofocus={autofocus} onError={onError} onOpenLink={onOpenLink} reveal={reveal} onMove={onMove} onEdit={onEdit} />
     </section>
   );
 }

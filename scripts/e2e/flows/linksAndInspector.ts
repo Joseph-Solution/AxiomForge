@@ -19,7 +19,10 @@ import {
   pickSuggestion,
   reload,
   rightClickAt,
+  rowCenter,
   selectNote,
+  showEditor,
+  waitReady,
   type Flow,
 } from './helpers';
 
@@ -298,9 +301,10 @@ export const linksAndInspectorFlows: Flow[] = [
   },
   {
     id: 'F84',
-    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was; typed in its notes while a save is slow, away and straight back, nothing is missing',
+    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was; typed in its notes while a save is slow, away and straight back, or in the centre and straight to the whiteboard, nothing is missing',
     platforms: BOTH,
-    async run({ page, platform }) {
+    async run(target) {
+      const { page, platform } = target;
       await newNote(page, 'E2E Still target');
       await newNote(page, 'E2E Still other');
       await newNote(page, 'E2E Still host');
@@ -363,11 +367,13 @@ export const linksAndInspectorFlows: Flow[] = [
       await page.click(notes);
       // The store says what it wrote on a 0 ms timer. Said at once, a load that a save overtook is
       // dropped (reloader.ts); here it is said late, after that load is shown.
-      await page.evaluate(`(() => {
-        const later = window.setTimeout;
-        window.e2eOnTime = () => void (window.setTimeout = later);
-        window.setTimeout = (run, ms, ...rest) => later(run, ms === 0 ? 1500 : ms, ...rest);
-      })()`);
+      const sayLate = () =>
+        page.evaluate(`(() => {
+          const later = window.setTimeout;
+          window.e2eOnTime = () => void (window.setTimeout = later);
+          window.setTimeout = (run, ms, ...rest) => later(run, ms === 0 ? 1500 : ms, ...rest);
+        })()`);
+      await sayLate();
       await busyDatabase(page, platform === 'browser' ? page : null, 3000);
       await page.type('typed');
       await sleep(SAVE_MS);
@@ -379,6 +385,246 @@ export const linksAndInspectorFlows: Flow[] = [
       await page.evaluate('window.e2eOnTime()');
       await editorShown();
       expect((await noteText()) === 'typed on', `back at the link, its notes read “${await noteText()}”, not “typed on”`);
+
+      // A switch to the whiteboard reads the link after saving, and the Inspector's editor for it starts
+      // from that read, not from its own copy, which the store here tells about only later. The clock is
+      // set back a day, so no time tells the older copy from the newer.
+      const centreTitle = '.editor-pane .title-input';
+      const inspectorTitle = '.inspector-editor .title-input';
+      const shownInInspector = async (title: string, body: string, when: string) => {
+        await editorShown();
+        const read = [await page.evaluate<string>(`document.querySelector('${inspectorTitle}').value`), await noteText()];
+        expect(read[0] === title && read[1] === body, `${when}, the Inspector reads title “${read[0]}” and notes “${read[1]}”, not “${title}” and “${body}”`);
+      };
+      const inCentre = async (title: string) => {
+        await page.waitFor(`!document.querySelector('.inspector-editor') && document.querySelector('${centreTitle}')?.value === ${JSON.stringify(title)}`, 'the link in the centre');
+        await sleep(SAVE_MS);
+      };
+      const typeOnInInspector = async () => {
+        await page.click(inspectorTitle);
+        await page.press('End');
+        await page.type('?');
+        await clickLineEnd(page, `${notes} p`);
+        await page.type('!');
+        await sleep(SAVE_MS);
+      };
+      const copies = async () => (await page.evaluate<string[]>(listNames)).filter((n) => n.includes('conflict copy')).length;
+      const clockBack = await page.send('Page.addScriptToEvaluateOnNewDocument', { source: '{ const now = Date.now; Date.now = () => now() - 86_400_000; }' });
+      try {
+        await reload(page);
+        await selectNote(page, 'E2E Still host');
+        const copiesBefore = await copies();
+        await openLink();
+        await editorShown();
+        await page.click('.inspector-editor button', 'Open in editor ↗');
+        await inCentre('');
+
+        await sayLate();
+        await page.click(centreTitle);
+        await page.type('Still named');
+        await focusBodyEnd(page);
+        await page.type(' at once');
+        await page.click('.view-switch button', 'Whiteboard');
+        await editorShown();
+        await page.evaluate('window.e2eOnTime()');
+        await shownInInspector('Still named', 'typed on at once', 'after the switch');
+        await typeOnInInspector();
+
+        // The same from the list: Show on the whiteboard.
+        await page.click('.view-switch button', 'Editor');
+        await inCentre('Still named?');
+        await sayLate();
+        await page.click(centreTitle);
+        await page.press('End');
+        await page.type('+');
+        await focusBodyEnd(page);
+        await page.type(' again');
+        await rightClickAt(page, await rowCenter(page, 'Still named?'));
+        await pickItem(page, 'Show on the whiteboard');
+        await editorShown();
+        await page.evaluate('window.e2eOnTime()');
+        await shownInInspector('Still named?+', 'typed on at once! again', 'shown on the whiteboard');
+        await typeOnInInspector();
+
+        // Reloaded and opened again: all of it is on the link itself, and nothing went to a copy.
+        const title = 'Still named?+?';
+        const body = 'typed on at once! again!';
+        await reload(page);
+        await page.click('.view-switch button', 'Editor');
+        await selectNote(page, title);
+        await eventually(
+          () => page.evaluate<string>(`document.querySelector('${EDITOR}')?.textContent ?? ''`),
+          (text) => text === body,
+          (text) => `the link’s notes read “${text}”, not “${body}”`,
+        );
+        expect((await copies()) === copiesBefore, 'typing on made a conflict copy');
+
+        // “← Back” shows the link as the Inspector reads it then, not as a switch read it before: here
+        // another tab wrote it since, at the very same time on the clock.
+        if (platform === 'browser') {
+          await focusBodyEnd(page);
+          await page.type(' [[E2E Still other');
+          await pickSuggestion(page, 'E2E Still other');
+          await sleep(SAVE_MS);
+          await page.click('.view-switch button', 'Whiteboard');
+          await editorShown();
+          await page.click(`${notes} .relation-chip`, 'E2E Still other');
+          await page.waitFor(`!!document.querySelector('.inspector-pane .back-button')`, 'the link in the link’s notes');
+          await sleep(SAVE_MS);
+          const writtenAt = `new Promise((resolve, reject) => {
+            const open = indexedDB.open('axiomforge');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const all = open.result.transaction('entities').objectStore('entities').getAll();
+              all.onsuccess = () => { open.result.close(); resolve(all.result.find((e) => e.title === ${JSON.stringify(title)}).updatedAt); };
+            };
+          })`;
+          const at = await page.evaluate<number>(writtenAt);
+          const second = await target.openSecondTab!({ before: `Date.now = () => ${at};` });
+          try {
+            const tab = second.page;
+            await waitReady(tab);
+            // It opens on the whiteboard, whose code may not be there yet: showEditor would see no board.
+            await tab.click('.view-switch button', 'Editor');
+            await selectNote(tab, title);
+            await eventually(
+              () => tab.evaluate<string>(`document.querySelector('${EDITOR}')?.textContent ?? document.body.innerText.slice(0, 400)`),
+              (text) => text.startsWith(body),
+              (text) => `the second tab shows “${text}”, not the link`,
+              10_000,
+            );
+            await focusBodyEnd(tab);
+            await tab.type(' tied');
+            await sleep(SAVE_MS);
+          } finally {
+            await second.close();
+          }
+          expect((await page.evaluate<number>(writtenAt)) === at, 'the other tab’s write got another time');
+          await page.click('.inspector-pane .back-button');
+          await editorShown();
+          await eventually(noteText, (text) => text.endsWith(' tied'), (text) => `back at the link, its notes read “${text}”, without what the other tab wrote`);
+        }
+      } finally {
+        await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: clockBack.identifier });
+      }
+      await reload(page); // the clock as it is again
+    },
+  },
+  {
+    id: 'F88',
+    name: 'A switch of the view gives way to typing: a title or notes typed while it saves or reads keep the view and are saved, typing before it doesn’t, the last switch asked for counts, and opening another note goes ahead',
+    platforms: BOTH,
+    async run({ page, platform }) {
+      const NOTE = 'E2E Switch note';
+      const OTHER = 'E2E Switch other';
+      const HOLD_MS = 2000;
+      await newNote(page, OTHER);
+      await newNote(page, NOTE, 'start');
+      await focusBodyEnd(page);
+      await page.type(` [[${OTHER}`);
+      await pickSuggestion(page, OTHER);
+      await sleep(SAVE_MS);
+
+      const centre = '.editor-pane';
+      const inspector = '.inspector-editor';
+      const valueOf = (selector: string) => page.evaluate<string>(`((e) => e?.value ?? e?.textContent ?? '')(document.querySelector('${selector}'))`);
+      const typeTitle = async (pane: string, text: string) => {
+        await page.click(`${pane} .title-input`);
+        await page.press('End');
+        await page.type(text);
+      };
+      const typeCentreNotes = async (text: string) => {
+        await focusBodyEnd(page);
+        await page.type(text);
+      };
+      const toBoard = () => page.click('.view-switch button', 'Whiteboard');
+      const toEditor = () => page.click('.view-switch button', 'Editor');
+      /** Runs `act` while the database answers nothing, then waits until it has answered and more. */
+      const whileBusy = async (act: () => Promise<void>) => {
+        await sleep(SAVE_MS);
+        await busyDatabase(page, platform === 'browser' ? page : null, HOLD_MS);
+        await act();
+        await sleep(HOLD_MS + SAVE_MS / 2);
+      };
+      /** The view is still the one that was left, and what was typed there is in it. */
+      const kept = async (view: 'editor' | 'whiteboard', selector: string, ending: string, what: string) => {
+        expect(((await page.count('.canvas-viewport')) ? 'whiteboard' : 'editor') === view, `${what}: the view switched`);
+        const value = await valueOf(selector);
+        expect(value.endsWith(ending), `${what}: it reads “${value}”, not ending in “${ending}”`);
+      };
+
+      // Typed before the click: the switch goes ahead at once.
+      await typeCentreNotes(' before');
+      await toBoard();
+      await page.waitFor(`!!document.querySelector('.canvas-viewport')`, 'the whiteboard, right after typing');
+      await showEditor(page);
+
+      // Nothing left to save, so the switch is waiting for its read.
+      await whileBusy(async () => {
+        await toBoard();
+        await typeTitle(centre, ' one');
+      });
+      await kept('editor', `${centre} .title-input`, ' one', 'a title typed during the read');
+      await whileBusy(async () => {
+        await toBoard();
+        await typeCentreNotes(' two');
+      });
+      await kept('editor', EDITOR, ' two', 'notes typed during the read');
+      // Something to save first, so the switch is waiting for that.
+      await whileBusy(async () => {
+        await typeTitle(centre, ' three');
+        await toBoard();
+        await typeTitle(centre, ' four');
+      });
+      await kept('editor', `${centre} .title-input`, ' three four', 'a title typed during a slow save');
+      await whileBusy(async () => {
+        await typeCentreNotes(' five');
+        await toBoard();
+        await typeCentreNotes(' six');
+      });
+      await kept('editor', EDITOR, ' five six', 'notes typed during a slow save');
+
+      // Show on the whiteboard reads twice, so it would come after the Editor tab asked for later.
+      const note = await valueOf(`${centre} .title-input`);
+      await whileBusy(async () => {
+        await rightClickAt(page, await rowCenter(page, note));
+        await pickItem(page, 'Show on the whiteboard');
+        await toEditor();
+      });
+      await kept('editor', `${centre} .title-input`, note, 'the Editor tab after Show on the whiteboard');
+
+      // The other way: the link open in the Inspector, typed in while a switch to the editor waits.
+      await page.click(`${EDITOR} .relation-chip`, OTHER);
+      await page.waitFor(`!!document.querySelector('${inspector} .ProseMirror')`, 'the Inspector’s editor');
+      await page.click(`${inspector} button`, 'Open in editor ↗');
+      await page.waitFor(`!document.querySelector('${inspector}')`, 'the link in the centre');
+      await toBoard();
+      await page.waitFor(`!!document.querySelector('${inspector} .ProseMirror')`, 'the link in the Inspector');
+      await whileBusy(async () => {
+        await toEditor();
+        await typeTitle(inspector, 'late');
+      });
+      await kept('whiteboard', `${inspector} .title-input`, 'late', 'the Editor tab, then a title typed in the Inspector');
+      await whileBusy(async () => {
+        await page.click(`${inspector} button`, 'Open in editor ↗');
+        await clickLineEnd(page, `${inspector} .ProseMirror p:last-of-type`);
+        await page.type('inside');
+      });
+      await kept('whiteboard', `${inspector} .ProseMirror`, 'inside', '“Open in editor”, then notes typed in the Inspector');
+      // Another note is opened all the same.
+      await whileBusy(async () => {
+        await page.click('.inspector-pane .member-name', OTHER);
+        await typeTitle(inspector, ' more');
+      });
+      await kept('editor', `${centre} .title-input`, OTHER, 'another note opened, then typing in the Inspector');
+
+      // All of it was saved.
+      await reload(page);
+      await showEditor(page);
+      await selectNote(page, note);
+      await eventually(() => valueOf(EDITOR), (text) => text.endsWith(' five six'), (text) => `the note reads “${text}” after a reload`);
+      await selectNote(page, 'late more');
+      await eventually(() => valueOf(EDITOR), (text) => text === 'inside', (text) => `the link’s notes read “${text}” after a reload`);
     },
   },
 ];

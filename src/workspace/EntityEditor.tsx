@@ -20,9 +20,14 @@ interface EntityEditorProps {
   reveal?: BlockRevealRequest | null;
   /** A block starts to move to the end of another note (BlockEditor). */
   onMove?: (move: BlockMove, moved: Promise<MovedBlocks>) => void;
+  /** The user edited the title or the body. */
+  onEdit?: () => void;
+  /** It is mounted, having read `entity` (it reads it once). */
+  onRead?: () => void;
 }
 
-export function EntityEditor({ entity, autofocus = false, compact = false, onError, onOpenLink, reveal = null, onMove }: EntityEditorProps) {
+export function EntityEditor({ entity, autofocus = false, compact = false, onError, onOpenLink, reveal = null, onMove, onEdit, onRead }: EntityEditorProps) {
+  useEffect(() => onRead?.(), [entity, onRead]);
   const entityId = entity.id;
   const [title, setTitle] = useState(entity.title ?? '');
   const titleRef = useLatest(title);
@@ -59,6 +64,7 @@ export function EntityEditor({ entity, autofocus = false, compact = false, onErr
         placeholder={isRelation ? 'Relation title (e.g. “supports”)' : 'Title (optional)'}
         aria-label={isRelation ? 'Relation title' : 'Title'}
         onChange={(e) => {
+          onEdit?.();
           showTitle(e.target.value);
           titleSaver().edit(e.target.value);
         }}
@@ -80,6 +86,7 @@ export function EntityEditor({ entity, autofocus = false, compact = false, onErr
         onOpenLink={onOpenLink}
         reveal={reveal}
         onMove={onMove}
+        onEdit={onEdit}
       />
     </>
   );

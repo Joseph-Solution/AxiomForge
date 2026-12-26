@@ -54,6 +54,8 @@ interface BlockEditorProps {
   reveal?: BlockRevealRequest | null;
   /** A block starts to move to the end of `toId` (Move to…, or dropped on its row in the list); `moved` is its write. */
   onMove?: (move: BlockMove, moved: Promise<MovedBlocks>) => void;
+  /** The user edited the body. */
+  onEdit?: () => void;
 }
 
 export interface BlockRevealRequest {
@@ -73,11 +75,12 @@ export const BlockEditor = memo(function BlockEditor({
   onOpenLink,
   reveal = null,
   onMove,
+  onEdit,
 }: BlockEditorProps) {
   const schedulerRef = useRef<SaveScheduler<string> | null>(null);
   /** Moves blocks of this note to the end of another (set up with the save pipeline, below). */
   const moveRef = useRef<((blockIds: readonly string[], toId: string) => Promise<MovedBlocks>) | null>(null);
-  const callbacks = useLatest({ onSaved, onError, onOpenLink, recreateAs, onMove });
+  const callbacks = useLatest({ onSaved, onError, onOpenLink, recreateAs, onMove, onEdit });
   const [loadedContent] = useState(initialContent); // read once per mount
   const [extensions] = useState(() =>
     createEditorExtensions({ emptyPlaceholder: placeholder, store: graphStore, entityId }),
@@ -109,6 +112,8 @@ export const BlockEditor = memo(function BlockEditor({
       // Giving a blank body its block id is not an edit: merely viewing an empty note or link
       // (e.g. in the Inspector) must not write it or reorder the list.
       if (transaction.getMeta(blockIdPluginKey) && isBlankDoc(transaction.doc)) return;
+      // The user's own change: not ids given on loading, nor what a plugin adds to a blur or selection.
+      if (transaction.docChanged && !transaction.getMeta(blockIdPluginKey)) callbacks.current.onEdit?.();
       schedulerRef.current?.schedule();
     },
   });
