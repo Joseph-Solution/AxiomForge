@@ -15,7 +15,7 @@ import { UserNotice } from '../ui/notice';
 import type { RecordUndo } from '../ui/undoHistory';
 import { DEFAULT_ROLE, chipHolder, isBare, isBlockMissing, memberName, newMemberInput, relationName, suggestRoleNames } from './connections';
 import { memberMenu, type MemberAction } from './inspectorMenu';
-import { addedMemberStep, removedLinkStep, removedMemberStep, renamedRoleStep, swappedMemberStep } from './memberSteps';
+import { addedMemberStep, removedLinkStep, removedMemberStep, renamedRoleStep, swappedMemberStep, swapInNotes } from './memberSteps';
 import { NodePicker } from './NodePicker';
 import { RoleInput } from './RoleInput';
 
@@ -37,7 +37,7 @@ async function changing<T>(write: () => Promise<T>): Promise<T> {
   });
   return result;
 }
-const change = (write: () => Promise<void>) => changeBodies(graphStore, write);
+const change = (write: () => Promise<void>, options?: { startOver: boolean }) => changeBodies(graphStore, write, options);
 
 export function RelationMembers({ relation, roles, onOpen, onError, onUndoable }: RelationMembersProps) {
   const roleNames = suggestRoleNames(roles);
@@ -89,7 +89,7 @@ export function RelationMembers({ relation, roles, onOpen, onError, onUndoable }
     const { targetBlockId = null } = newMemberInput(relation.id, picked, targetId, '');
     if (targetId === role.targetId && targetBlockId === (role.targetBlockId || null)) return;
     const to: SwapMemberInput = { targetId, targetBlockId, ...(picked.kind === 'create' ? { newTarget: { title: picked.title } } : {}) };
-    const done = changing(() => graphStore.swapMember(role.id, to));
+    const done = swapInNotes(change, () => graphStore.swapMember(role.id, to));
     const names = { from: memberName(role), to: picked.kind === 'create' ? picked.title : picked.name };
     onUndoable(swappedMemberStep(graphStore, role, to, done, names, change), done, { toast: true });
     done.catch(refused);

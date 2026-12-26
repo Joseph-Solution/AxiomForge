@@ -19,7 +19,7 @@ export interface OpenEditor {
   flush(): Promise<void>;
   /** Shows this stored body, keeping the typing's undo history; nothing if it already does. True if the note holds other blocks now. */
   show(stored: string): boolean;
-  /** Empties the undo and redo history: blocks have moved (docs/architecture/undo.md#moved-blocks). */
+  /** Empties the undo and redo history, when what it holds would be wrong (docs/architecture/undo.md#moved-blocks). */
   startOver(): void;
   /** See NoteTimeline. */
   mark(step: UndoStep): void;
@@ -44,34 +44,34 @@ export const startAllOver = (): void => openEditors().forEach((editor) => editor
 /**
  * Runs `change`, a write that changes stored bodies, with every open editor saved and taking no keys;
  * then each shows its body as stored now. Nothing runs if a save fails. One change at a time.
- * Every open editor starts an empty undo history if the change moves blocks between notes, which it says, or if
- * a body shown holds other blocks than before: another window's, taken in with this change.
+ * Every open editor starts an empty undo history if the change asks for it with `startOver` (it moves blocks between
+ * notes, or changes a link's target), or if a body shown holds other blocks than before: another window's, taken in with it.
  */
-export function changeBodies(store: Pick<IGraphStore, 'getEntity'>, change: () => Promise<void>, { blocksMoved = false } = {}): Promise<void> {
-  return new Promise((resolve, reject) => void changes.run(() => changeNow(store, change, blocksMoved).then(resolve, reject)));
+export function changeBodies(store: Pick<IGraphStore, 'getEntity'>, change: () => Promise<void>, { startOver = false } = {}): Promise<void> {
+  return new Promise((resolve, reject) => void changes.run(() => changeNow(store, change, startOver).then(resolve, reject)));
 }
 
 const changes = new TaskQueue();
 
-async function changeNow(store: Pick<IGraphStore, 'getEntity'>, change: () => Promise<void>, blocksMoved: boolean): Promise<void> {
+async function changeNow(store: Pick<IGraphStore, 'getEntity'>, change: () => Promise<void>, startOver: boolean): Promise<void> {
   const resume = openEditors().map((editor) => editor.pause());
   try {
     await Promise.all(openEditors().map((editor) => editor.flush()));
     await change();
     // Also one opened meanwhile, which may have read the body from before.
-    let moved = blocksMoved;
+    let stale = startOver;
     await Promise.all(
       openEditors().map(async (editor) => {
         try {
           const entity = await store.getEntity(editor.entityId);
-          if (entity && editor.show(entity.content)) moved = true;
+          if (entity && editor.show(entity.content)) stale = true;
         } catch (error) {
           // The change is done. This editor's next save finds the body changed, and keeps both versions.
           console.error('[AxiomForge] could not show a changed body', error);
         }
       }),
     );
-    if (moved) startAllOver();
+    if (stale) startAllOver();
   } finally {
     resume.forEach((again) => again());
   }

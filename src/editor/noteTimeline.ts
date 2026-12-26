@@ -29,9 +29,9 @@ export class NoteTimeline {
   }
 
   /**
-   * The transaction that empties the editor's undo and redo history (decision #133), for when a block left a
-   * note or came back, or a save conflict shows the stored note: the history holds places in the text, which no
-   * longer mean what they did. A step marked before is then older than anything the editor can undo.
+   * The transaction that empties the editor's undo and redo history (decisions #133 and #137), for when a block left a
+   * note or came back, a member was swapped, or a save conflict shows the stored note: what the history holds would
+   * no longer be right. A step marked before is then older than anything the editor can undo.
    */
   startOver(state: EditorState): Transaction {
     const history: Plugin = state.plugins.find(({ spec }) => (spec.key as { key?: string } | undefined)?.key === 'history$')!;

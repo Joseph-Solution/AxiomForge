@@ -287,7 +287,7 @@ export const BlockEditor = memo(function BlockEditor({
           const now = take();
           if (now && JSON.stringify(now.tr.doc.toJSON()) === result.fromContent) editor.view.dispatch(now.tr.scrollIntoView());
           else showChanged(result.fromContent);
-        }, { blocksMoved: true });
+        }, { startOver: true });
       } catch (error) {
         throw error instanceof MoveBlocksError ? new UserNotice(error.message) : error;
       }

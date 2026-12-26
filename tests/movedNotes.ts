@@ -12,6 +12,7 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { extractChips, parseContent, type JSONNode } from '../src/core/tiptap';
 import { contentVersion } from '../src/core/version';
+import type { RemovedLink } from '../src/store/interface';
 import { findBlockById } from '../src/editor/blockActions';
 import { takeBlocksOut } from '../src/editor/blockMove';
 import { dropBlocks } from '../src/editor/blockRangeActions';
@@ -25,7 +26,7 @@ import { NoteTimeline } from '../src/editor/noteTimeline';
 import { changeBodies, openEditors, registerEditor, startAllOver, type OpenEditor } from '../src/editor/openEditors';
 import { SaveScheduler } from '../src/editor/saveScheduler';
 import { blocksDiffer, storedBodyTransaction } from '../src/editor/storedBody';
-import { removedLinkStep, swappedMemberStep } from '../src/inspector/memberSteps';
+import { removedLinkStep, swapInNotes, swappedMemberStep } from '../src/inspector/memberSteps';
 import { blockMoveStep, type MovedBlocks } from '../src/ui/blockMoveSteps';
 import { UndoHistory, type UndoStep } from '../src/ui/undoHistory';
 import { newProfile } from './helpers';
@@ -248,7 +249,7 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
         const now = take();
         if (now && JSON.stringify(now.tr.doc.toJSON()) === result.fromContent) editor.view.dispatch(now.tr);
         else showChanged(result.fromContent);
-      }, { blocksMoved: true });
+      }, { startOver: true });
       return moved!;
     };
 
@@ -329,10 +330,8 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
   await save();
 
   /** Runs a write with the editors held, as the Inspector does, and records its undo step. */
-  const hold = (write: () => Promise<void>) => changeBodies(store, write);
-  const inspected = async <T>(write: () => Promise<T>, step: (done: Promise<T>) => UndoStep) => {
-    let result!: T;
-    const done = hold(async () => void (result = await write())).then(() => result);
+  const hold = (write: () => Promise<void>, options?: { startOver: boolean }) => changeBodies(store, write, options);
+  const inspected = async <T>(done: Promise<T>, step: (done: Promise<T>) => UndoStep) => {
     const made = step(done);
     history.record(made, done);
     await done;
@@ -351,7 +350,7 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
     note: (id) => panes.get(id)!.note,
     move: async (from, blockIds, to) => {
       const moved = panes.get(from)!.move(blockIds, to);
-      const step = blockMoveStep(store, { fromId: from, toId: to }, moved, (write) => changeBodies(store, write, { blocksMoved: true }));
+      const step = blockMoveStep(store, { fromId: from, toId: to }, moved, (write) => changeBodies(store, write, { startOver: true }));
       history.record(step, moved);
       await moved;
       markNewest(step);
@@ -363,14 +362,15 @@ export async function openNotes(bodies: Record<string, J[]>): Promise<World> {
       const role = (await store.getRelationRoles(relationId)).find((r) => r.roleName === 'target')!;
       const to = { targetId, targetBlockId: null };
       await inspected(
-        () => store.swapMember(role.id, to),
+        swapInNotes(hold, () => store.swapMember(role.id, to)),
         (done) => swappedMemberStep(store, role, to, done, { from: role.targetId, to: targetId }, hold),
       );
     },
     removeLink: async (relationId) => {
       const roles = await store.getRelationRoles(relationId);
+      let removed!: RemovedLink;
       await inspected(
-        () => store.removeLink(relationId),
+        hold(async () => void (removed = await store.removeLink(relationId))).then(() => removed),
         (done) => removedLinkStep(store, roles, done, 'link', hold),
       );
     },

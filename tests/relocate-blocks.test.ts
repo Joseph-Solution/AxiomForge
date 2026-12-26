@@ -410,7 +410,7 @@ describe('open editors while a stored body changes', () => {
     const reading = { getEntity: async (id: string) => (id === 'broken' ? Promise.reject(new Error('no')) : store.getEntity(id)) };
     const error = spyOn(console, 'error').mockImplementation(() => {});
     await withEditors([fake('a'), fake('gone'), fake('broken')], async () => {
-      await changeBodies(reading, async () => void log.push('change'), { blocksMoved: true });
+      await changeBodies(reading, async () => void log.push('change'), { startOver: true });
       const after = log.slice(log.indexOf('change') + 1).filter((l) => !l.startsWith('resume'));
       expect(after.sort()).toEqual(['show a: body of a', 'start over a', 'start over broken', 'start over gone']);
       // And only after it shows the stored body, or what it shows would be in its history.

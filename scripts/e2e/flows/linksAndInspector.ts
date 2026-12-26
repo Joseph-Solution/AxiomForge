@@ -1,6 +1,6 @@
 // Inline linking, Inspector backlinks, relation upgrades, and N-ary links (F10–F15).
 
-import { CTRL, SHIFT, sleep } from '../cdp';
+import { ALT, CTRL, SHIFT, sleep } from '../cdp';
 import {
   BOTH,
   EDITOR,
@@ -143,7 +143,7 @@ export const linksAndInspectorFlows: Flow[] = [
   },
   {
     id: 'F78',
-    name: 'Inspector: a link’s member swapped for another note or a new one, and the link removed with ×; its [[ ]] in the open note follows, with undo in the note and from the toast',
+    name: 'Inspector: a link’s member swapped for another note or a new one, and the link removed with ×; its [[ ]] in the open note follows, with undo in the note and from the toast; after a swap, Ctrl+Z never brings the old target back',
     platforms: BOTH,
     async run({ page }) {
       const PANE = '.inspector-pane';
@@ -254,6 +254,41 @@ export const linksAndInspectorFlows: Flow[] = [
       await selectNote(page, 'E2E Swap host');
       await chips('E2E Swap made');
       expect(await page.evaluate(`${listNames}.then((names) => !names.some((name) => name.includes('conflict')))`), 'a conflict copy was made');
+
+      // A line moved by the keys past the [[ ]], the link swapped, a change outside the note, Ctrl+Z in the note
+      // (decision #137): the [[ ]] does not come back naming the old note.
+      const lines = () => page.evaluate<string>(`[...document.querySelectorAll('${EDITOR} p')].map((p) => p.textContent).filter(Boolean).join('|')`);
+      await focusBodyEnd(page);
+      await page.press('Enter');
+      await page.type('below');
+      await sleep(SAVE_MS);
+      await page.press('ArrowUp', ALT | SHIFT);
+      await eventually(lines, (t) => t.startsWith('below|'), (t) => `after the move the note reads ${t}`);
+      await sleep(SAVE_MS);
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Swap made');
+      await row('E2E Swap made');
+      await editorShown();
+      await page.click(button('Swap E2E Swap made'));
+      await page.type('E2E Swap other');
+      await pickSuggestion(page, 'E2E Swap other');
+      await chips('E2E Swap other');
+      await row('E2E Swap other');
+      await page.hover('.entity-row', 'E2E Swap first');
+      await page.click('[aria-label="Pin E2E Swap first"]');
+      await page.waitFor(`document.body.innerText.includes('Pinned “E2E Swap first”')`, 'the pin, a change outside the note');
+      const moved = await lines();
+      await clickLineEnd(page, `${EDITOR} p`);
+      for (let i = 1; i <= 2; i++) {
+        await page.press('z', CTRL);
+        await sleep(SAVE_MS);
+        await chips('E2E Swap other');
+        expect((await lines()) === moved, `after Ctrl+Z ${i} the note reads ${await lines()}, not ${moved}`);
+      }
+      await reload(page);
+      await selectNote(page, 'E2E Swap host');
+      await chips('E2E Swap other');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Swap other');
+      await row('E2E Swap other');
       await noError('at the end');
     },
   },

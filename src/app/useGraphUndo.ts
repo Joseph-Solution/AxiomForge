@@ -58,7 +58,7 @@ export function useGraphUndo(options: GraphUndoOptions) {
   /** A block goes to the end of another note: its undo step, and where it went, since that note isn't open. */
   const moving = useCallback(
     (move: BlockMove, moved: Promise<MovedBlocks>) => {
-      const step = blockMoveStep(graphStore, move, moved, (write) => changeBodies(graphStore, write, { blocksMoved: true }));
+      const step = blockMoveStep(graphStore, move, moved, (write) => changeBodies(graphStore, write, { startOver: true }));
       history.record(step, moved);
       void inOrder.run(async () => {
         await moved; // BlockEditor reports a failure

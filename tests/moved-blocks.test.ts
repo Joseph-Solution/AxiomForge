@@ -221,12 +221,12 @@ describe('a block leaves a note or comes back: every open editor starts with not
     }
   });
 
-  test('a change that moves nothing keeps what was typed: a link swapped and removed in the Inspector and back, also one alone on its line', async () => {
+  test('a change that alters no target and moves nothing keeps what was typed: links removed in the Inspector and back, also one alone on its line', async () => {
     await sequence({ A: [p('one'), p('m', 'see ', chip('r1', 'N1')), p('solo', chip('r2', 'N2'))], B: [dest()] }, async ({ w, undo }) => {
       const typed = () => expect([w.note('A').canUndo(), w.note('B').canUndo()]).toEqual([true, true]);
       await w.note('A').type('one', ' typed');
       await w.note('B').type('dest', ' typed');
-      await w.swap('r1', 'N3');
+      await w.removeLink('r1');
       await w.removeLink('r2');
       typed();
       for (const command of ['undo', 'undo', 'redo', 'redo'] as const) {
@@ -250,7 +250,7 @@ describe('a block leaves a note or comes back: every open editor starts with not
       await a.change(({ state, schema }) => state.tr.insert(state.doc.content.size, schema.nodeFromJSON(p('pasted'))));
       await w.store().deleteEntity('N2');
       await w.store().restoreEntity('N2');
-      await w.swap('r1', 'N3');
+      await w.removeLink('r1'); // reads the stored notes again
       expect([a.canUndo(), w.note('B').canUndo()]).toEqual([true, true]);
     });
   });
@@ -260,7 +260,7 @@ describe('a block leaves a note or comes back: every open editor starts with not
     await sequence({ A: [list, p('m', 'MOVED')], B: [dest()] }, async ({ w }) => {
       await w.move('A', ['m'], 'B');
       await w.note('B').type('dest', ' typed');
-      await w.swap('r1', 'N3');
+      await w.removeLink('r1');
       expect(w.note('B').canUndo()).toBe(true);
     });
   });
@@ -274,6 +274,91 @@ describe('a block leaves a note or comes back: every open editor starts with not
       expect(w.note('A').canUndo()).toBe(true);
       await undo('A');
       expect(lines(w.body('A'))).toEqual(['one:one', 'm:MOVED [r1]', 'three:three']);
+    });
+  });
+});
+
+// Decision #137: an editor's history can hold a [[ ]] as it was before its link's target changed.
+describe('a link’s target changes: every open editor starts with nothing to undo', () => {
+  const linked = () => p('m', 'see ', chip('r1', 'N1'));
+  const target = async (w: World) => (await w.store().getRelationRoles('r1')).find((r) => r.roleName === 'target')!.targetId;
+  const moveThreeUp = async (w: World) => {
+    w.note('A').cursor('three');
+    await w.note('A').press(-1);
+  };
+
+  test('a line moved past a [[ ]], the link swapped, a change elsewhere, Ctrl+Z in the note', async () => {
+    await sequence({ A: [p('one'), linked(), p('three')] }, async (run) => {
+      await moveThreeUp(run.w);
+      await run.check('after the move');
+      await run.w.swap('r1', 'N3');
+      await run.check('after the swap');
+      run.w.other();
+      await run.undo('A');
+    });
+  });
+
+  test('a swap undone from the toast after a line was moved: Ctrl+Z does not bring the [[ ]] back as swapped', async () => {
+    await sequence({ A: [p('one'), linked(), p('three')] }, async (run) => {
+      await run.w.swap('r1', 'N3');
+      await run.check('after the swap');
+      await moveThreeUp(run.w);
+      await run.check('after the move');
+      await run.toast('undo');
+      await run.undo('A');
+      expect(await target(run.w)).toBe('N1');
+    });
+  });
+
+  test('a [[ ]] deleted before the swap, its link kept by a title: Ctrl+Z does not bring it back naming the old note', async () => {
+    const w = await openNotes({ A: [p('one'), linked(), p('three')] });
+    try {
+      const a = w.note('A');
+      // As expected here: the link stays, and nothing shows it.
+      const noChip = ['link r1 without a [[ ]]'];
+      await w.store().patchEntity('r1', { title: 'Kept' });
+      await a.change(({ state }) => state.tr.delete(a.line('m').from - 1, a.line('m').to + 1));
+      expect(await w.faults()).toEqual(noChip);
+      await w.swap('r1', 'N3');
+      expect(await w.faults()).toEqual(noChip);
+      await a.key('undo');
+      expect(await w.faults()).toEqual(noChip);
+      await w.reload();
+      expect(await w.faults()).toEqual(noChip);
+      expect(await target(w)).toBe('N3');
+    } finally {
+      await w.done();
+    }
+  });
+
+  test('the swap is still undone and redone, and each empties every open editor; a refused one does not', async () => {
+    await sequence({ A: [p('one'), linked()], C: [p('other')] }, async ({ w, toast }) => {
+      const typeBoth = async () => {
+        await w.note('A').type('one', 'x');
+        await w.note('C').type('other', 'y');
+      };
+      const emptied = () => expect(w.ids.map((id) => nothingToUndo(w, id))).toEqual(w.ids.map((id) => [id, false, false]));
+      await typeBoth();
+      await w.swap('r1', 'N3');
+      emptied();
+      await typeBoth();
+      await toast('undo');
+      expect(await target(w)).toBe('N1');
+      emptied();
+      await typeBoth();
+      await toast('redo');
+      expect(await target(w)).toBe('N3');
+      emptied();
+      // In the note the keys still reach it.
+      expect(await w.note('A').key('undo')).toBe('graph');
+      expect(await target(w)).toBe('N1');
+      expect(await w.note('A').key('redo')).toBe('graph');
+      expect(await target(w)).toBe('N3');
+      await typeBoth();
+      await w.store().deleteEntity('N2');
+      await expect(w.swap('r1', 'N2')).rejects.toThrow();
+      expect([w.note('A').canUndo(), w.note('C').canUndo()]).toEqual([true, true]);
+      await w.store().restoreEntity('N2');
     });
   });
 });

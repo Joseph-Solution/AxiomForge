@@ -260,13 +260,12 @@ export const movedBlocksFlows: Flow[] = [
   },
   {
     id: 'F82',
-    name: 'two tabs: a line dragged here, moved out in the other tab, then a link swapped in the Inspector here: the note drops the line, Ctrl+Z undoes the swap, and nothing brings the line back',
+    name: 'two tabs: a line dragged here, moved out in the other tab, then a link removed with × in the Inspector here: the note drops the line, Ctrl+Z puts the link back, and nothing brings the line back',
     platforms: ['browser'],
     async run(target) {
       const { page } = target;
-      const [SRC, DEST, LINKED, SWAPPED] = ['E2E Left', 'E2E Left dest', 'E2E Left linked', 'E2E Left swapped'];
+      const [SRC, DEST, LINKED] = ['E2E Left', 'E2E Left dest', 'E2E Left linked'];
       await newNote(page, LINKED);
-      await newNote(page, SWAPPED);
       await newNote(page, DEST, 'target');
       await noteWith(page, SRC, ['one', 'two ', 'three'], LINKED);
       await page.hover(`${EDITOR} p`, 'one');
@@ -290,18 +289,17 @@ export const movedBlocksFlows: Flow[] = [
         await second.close();
       }
 
-      // Nothing typed here since, so no save conflicts: the swap is what reads the note again.
+      // Nothing typed here since, so no save conflicts: the removal is what reads the note again. Not a swap,
+      // which empties every history whatever the note holds (decision #137).
       await page.click(`${EDITOR} .relation-chip`, LINKED);
-      await page.click(`.inspector-pane [aria-label="Swap ${LINKED}"]`);
-      await page.type(SWAPPED);
-      await pickSuggestion(page, SWAPPED);
-      const swapped = `${two.replace(LINKED, SWAPPED)}|${three}`;
-      await reads(page, swapped, 'after the swap: the stored note, without the line moved out');
+      await page.click(`.inspector-pane [aria-label="Remove the link to ${LINKED}"]`);
+      const unlinked = `two#${two.split('#')[1]}|${three}`;
+      await reads(page, unlinked, 'after the removal: the stored note, without the line moved out');
       await sleep(SAVE_MS);
       await placeCaret(page, 'three', 'end');
       await page.press('z', CTRL);
       const back = `${two}|${three}`;
-      await reads(page, back, 'Ctrl+Z undoes the swap');
+      await reads(page, back, 'Ctrl+Z puts the link back');
       await sleep(SAVE_MS);
       await placeCaret(page, 'three', 'end');
       for (let i = 2; i <= 3; i++) {

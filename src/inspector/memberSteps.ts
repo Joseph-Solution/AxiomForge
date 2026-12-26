@@ -11,7 +11,17 @@ import { restoredSlot } from './connections';
 
 type Store = Pick<IGraphStore, 'linkRole' | 'unlinkRole' | 'patchRole'>;
 /** Runs a write with the open editors held (changeBodies): these steps change a note's text. */
-type Change = (write: () => Promise<void>) => Promise<void>;
+type Change = (write: () => Promise<void>, options?: { startOver: boolean }) => Promise<void>;
+
+/**
+ * A member swapped, now, by undo or by redo: a link's target changes. An editor's history can hold the `[[ ]]` as it
+ * was, also one deleted since, so every open editor starts over (decision #137).
+ */
+export async function swapInNotes(change: Change, write: () => Promise<SwappedMember>): Promise<SwappedMember> {
+  let swapped!: SwappedMember;
+  await change(async () => void (swapped = await write()), { startOver: true });
+  return swapped;
+}
 
 /**
  * A removed member: undo puts the slot back as `removal` (the remove's own write) found it stored,
@@ -97,15 +107,11 @@ export function swappedMemberStep(
     inNotes,
     undo: async () => {
       const { targetId, targetBlockId } = (await done).replaced;
-      await change(async () => {
-        await store.swapMember(role.id, { targetId, targetBlockId }, { expect: target, allowDeletedTarget: true, deleteReplaced: made });
-      });
+      await swapInNotes(change, () => store.swapMember(role.id, { targetId, targetBlockId }, { expect: target, allowDeletedTarget: true, deleteReplaced: made }));
     },
     redo: async () => {
       const { targetId, targetBlockId } = (await done).replaced;
-      await change(async () => {
-        await store.swapMember(role.id, target, { expect: { targetId, targetBlockId }, restoreTarget: made });
-      });
+      await swapInNotes(change, () => store.swapMember(role.id, target, { expect: { targetId, targetBlockId }, restoreTarget: made }));
     },
   };
 }
