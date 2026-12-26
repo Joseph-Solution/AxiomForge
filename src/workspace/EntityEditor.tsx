@@ -93,9 +93,14 @@ export function EntityEditor({ entity, autofocus = false, compact = false, onErr
  * The Inspector's editor of a link. An editor reads its title and notes once, on mount, and the Inspector's own
  * copy can be old by then, so they are read here, when it is about to mount (decision #139).
  */
-export function InspectorEditor({ id, ...props }: Omit<EntityEditorProps, 'entity' | 'compact'> & { id: string }) {
+export function InspectorEditor({ id, copy, ...props }: Omit<EntityEditorProps, 'entity' | 'compact'> & { id: string; copy: Entity }) {
   const [entity, setEntity] = useState<Entity | null>(); // undefined while reading
+  const found = entity != null && entity.deletedAt == null;
+  // A link found deleted or missing may be restored since: it is read again then, and whenever the Inspector's
+  // own copy changes. One that was found is not read again.
+  const again = entity === undefined || found ? null : copy;
   useEffect(() => {
+    if (found) return;
     let wanted = true;
     graphStore.getEntity(id).then(
       (read) => wanted && setEntity(read),
@@ -103,7 +108,7 @@ export function InspectorEditor({ id, ...props }: Omit<EntityEditorProps, 'entit
       (error: unknown) => wanted && setEntity(() => { throw error; }),
     );
     return () => void (wanted = false);
-  }, [id]);
+  }, [id, found, again]);
 
   // Its place is held meanwhile, at the size of an empty editor, so what is below doesn't move.
   if (entity === undefined) {

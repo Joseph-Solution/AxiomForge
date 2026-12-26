@@ -525,18 +525,47 @@ export const linksAndInspectorFlows: Flow[] = [
       await page.type('leaving line');
       await sleep(SAVE_MS);
       await moveTo(page, 'leaving line', 'E2E Moved out');
+      await sleep(SAVE_MS); // what reloads after the move has read by now
+      // Also counted: what the store is asked from here on, below the app: reads of this link, and writes.
+      const linkId = await page.evaluate<string>(`document.querySelector('.inspector-pane .inspector-details code').textContent`);
       await page.evaluate(`(() => {
+        const id = ${JSON.stringify(linkId)};
         const post = MessagePort.prototype.postMessage;
         window.e2eHeld = [];
         MessagePort.prototype.postMessage = function (...message) { window.e2eHeld.push([this, message]); };
+        const asked = (window.e2eAsked = { read: 0, written: 0 });
+        const send = window.fetch;
+        const { get, put, add, delete: remove } = IDBObjectStore.prototype;
+        if (window.__TAURI_INTERNALS__) {
+          window.fetch = async (url, init) => {
+            const request = String(url).includes('store_call') ? JSON.parse(JSON.parse(init.body).request) : {};
+            if (request.op === 'commit') asked.written++;
+            const reply = await send(url, init);
+            if (request.op === 'getEntities' && request.ids.includes(id)) asked.read++;
+            return reply;
+          };
+        } else {
+          const writes = (write) => function (...args) { asked.written++; return write.apply(this, args); };
+          Object.assign(IDBObjectStore.prototype, { put: writes(put), add: writes(add), delete: writes(remove) });
+          IDBObjectStore.prototype.get = function (key) {
+            const request = get.call(this, key);
+            if (this.name === 'entities' && key === id) request.addEventListener('success', () => asked.read++);
+            return request;
+          };
+        }
         window.e2eRender = () => {
+          window.fetch = send;
+          Object.assign(IDBObjectStore.prototype, { get, put, add, delete: remove });
           MessagePort.prototype.postMessage = post;
           for (const [port, message] of window.e2eHeld) post.apply(port, message);
         };
       })()`);
       try {
         await page.click('.view-switch button', 'Whiteboard');
-        await page.waitFor('window.e2eHeld.length > 0', 'the switch, saved and read, waiting to be shown');
+        await page.waitFor('window.e2eAsked.read > 0 && window.e2eHeld.length > 0', 'the switch’s read of the link, and a render waiting');
+        // One read and no write: it is the switch's read. A write would bring reads and renders of its own.
+        const asked = await page.evaluate<string>('JSON.stringify(window.e2eAsked)');
+        expect(asked === '{"read":1,"written":0}', `before the undo the store was asked ${asked}, not for the switch’s one read alone`);
         await clickUndo(page);
         await page.waitFor(`document.querySelector('${EDITOR}')?.textContent.includes('leaving line')`, 'the move undone, in the editor still on screen');
         expect(!(await page.count(notes)), 'the Inspector’s editor mounted before the move was undone');
@@ -581,6 +610,31 @@ export const linksAndInspectorFlows: Flow[] = [
       await editorShown();
       const restored = await page.evaluate<string>(`document.querySelector('${inspectorTitle}').value`);
       expect(restored === `${named}~`, `after the restore the Inspector reads title “${restored}”, not “${named}~”`);
+
+      // Deleted in another tab, and this one not told: the editor that mounts finds the link deleted and is
+      // not shown, though the Inspector's copy still has it. Restored, and this tab told, the editor comes.
+      await showEditor(page);
+      const away = await target.openSecondTab!();
+      try {
+        const tab = away.page;
+        await waitReady(tab);
+        await tab.click('.view-switch button', 'Editor');
+        await deleteNote(tab, `${named}~`);
+        await tab.waitFor(listLacks(`${named}~`), 'the link deleted in the other tab');
+        await page.click('.view-switch button', 'Whiteboard');
+        await page.waitFor(
+          `!!document.querySelector('.inspector-editor') && !document.querySelector('.inspector-editor :is(p, .title-space, .title-input)')`,
+          'the link found deleted as the editor mounted',
+        );
+        await openTrash(tab);
+        await tab.click(`[aria-label="Restore ${named}~"]`);
+        await closeTrash(tab);
+      } finally {
+        await away.close();
+      }
+      await togglePin(); // pinned
+      await editorShown();
+      await togglePin(); // and unpinned
     },
   },
   {

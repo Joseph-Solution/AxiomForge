@@ -136,7 +136,7 @@ function RelationView(props: RelationViewProps) {
           {editable && (
             <div className="inspector-editor">
               <LazyBoundary key={relation.id} compact fallback={<p className="muted small">Loading…</p>} onError={onError} onRetry={retryEntityEditor}>
-                <EntityEditor key={relation.id} id={relation.id} onError={onError} onOpenLink={onOpenLink} onEdit={edited} />
+                <EntityEditor key={relation.id} id={relation.id} copy={relation} onError={onError} onOpenLink={onOpenLink} onEdit={edited} />
               </LazyBoundary>
               <button className="link-button small" onClick={() => onOpenInEditor(relation.id)}>
                 Open in editor ↗
