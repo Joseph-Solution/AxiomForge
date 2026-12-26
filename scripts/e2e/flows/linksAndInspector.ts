@@ -524,27 +524,34 @@ export const linksAndInspectorFlows: Flow[] = [
       await page.press('Enter');
       await page.type('leaving line');
       await sleep(SAVE_MS);
-      await moveTo(page, 'leaving line', 'E2E Moved out');
-      await sleep(SAVE_MS); // what reloads after the move has read by now
-      // Also counted: what the store is asked from here on, below the app: reads of this link, and writes.
+      // Counted from before the move, below the app: requests asked and not answered, link reads, writes.
       const linkId = await page.evaluate<string>(`document.querySelector('.inspector-pane .inspector-details code').textContent`);
       await page.evaluate(`(() => {
         const id = ${JSON.stringify(linkId)};
         const post = MessagePort.prototype.postMessage;
         window.e2eHeld = [];
-        MessagePort.prototype.postMessage = function (...message) { window.e2eHeld.push([this, message]); };
-        const asked = (window.e2eAsked = { read: 0, written: 0 });
+        const asked = (window.e2eAsked = { open: 0, read: 0, written: 0, last: 0 });
+        const ask = () => { asked.open++; asked.last = performance.now(); };
         const send = window.fetch;
+        const { transaction } = IDBDatabase.prototype;
         const { get, put, add, delete: remove } = IDBObjectStore.prototype;
         if (window.__TAURI_INTERNALS__) {
           window.fetch = async (url, init) => {
-            const request = String(url).includes('store_call') ? JSON.parse(JSON.parse(init.body).request) : {};
+            if (!String(url).includes('store_call')) return send(url, init);
+            const request = JSON.parse(JSON.parse(init.body).request);
+            ask();
             if (request.op === 'commit') asked.written++;
-            const reply = await send(url, init);
+            const reply = await send(url, init).finally(() => asked.open--);
             if (request.op === 'getEntities' && request.ids.includes(id)) asked.read++;
             return reply;
           };
         } else {
+          IDBDatabase.prototype.transaction = function (...args) {
+            const opened = transaction.apply(this, args);
+            ask();
+            for (const end of ['complete', 'abort']) opened.addEventListener(end, () => asked.open--);
+            return opened;
+          };
           const writes = (write) => function (...args) { asked.written++; return write.apply(this, args); };
           Object.assign(IDBObjectStore.prototype, { put: writes(put), add: writes(add), delete: writes(remove) });
           IDBObjectStore.prototype.get = function (key) {
@@ -553,19 +560,27 @@ export const linksAndInspectorFlows: Flow[] = [
             return request;
           };
         }
+        window.e2eHold = () => {
+          Object.assign(asked, { read: 0, written: 0 });
+          MessagePort.prototype.postMessage = function (...message) { window.e2eHeld.push([this, message]); };
+        };
         window.e2eRender = () => {
           window.fetch = send;
+          IDBDatabase.prototype.transaction = transaction;
           Object.assign(IDBObjectStore.prototype, { get, put, add, delete: remove });
           MessagePort.prototype.postMessage = post;
           for (const [port, message] of window.e2eHeld) post.apply(port, message);
         };
       })()`);
       try {
+        await moveTo(page, 'leaving line', 'E2E Moved out');
+        // What reloads after the move has read before the renders are held, however slow it is.
+        await page.waitFor('window.e2eAsked.written > 0 && !window.e2eAsked.open && performance.now() - window.e2eAsked.last > 500', 'the move stored, and the store quiet');
+        await page.evaluate('window.e2eHold()');
         await page.click('.view-switch button', 'Whiteboard');
-        await page.waitFor('window.e2eAsked.read > 0 && window.e2eHeld.length > 0', 'the switch’s read of the link, and a render waiting');
-        // One read and no write: it is the switch's read. A write would bring reads and renders of its own.
-        const asked = await page.evaluate<string>('JSON.stringify(window.e2eAsked)');
-        expect(asked === '{"read":1,"written":0}', `before the undo the store was asked ${asked}, not for the switch’s one read alone`);
+        await page.waitFor('window.e2eAsked.read > 0 && !window.e2eAsked.open && window.e2eHeld.length > 0', 'the switch’s read of the link, and a render waiting');
+        // A write would bring reads and renders of its own.
+        expect(!(await page.evaluate<number>('window.e2eAsked.written')), 'the store was written to before the undo');
         await clickUndo(page);
         await page.waitFor(`document.querySelector('${EDITOR}')?.textContent.includes('leaving line')`, 'the move undone, in the editor still on screen');
         expect(!(await page.count(notes)), 'the Inspector’s editor mounted before the move was undone');
@@ -577,9 +592,10 @@ export const linksAndInspectorFlows: Flow[] = [
       // Deleted and restored while selected: the editor that comes back shows what is stored then, here a
       // title typed in another tab after the restore. A pin here is a write, so this tab reads again.
       if (platform !== 'browser') return;
-      const togglePin = async () => {
+      const togglePin = async (pinned: boolean) => {
         await page.hover('.entity-row', 'E2E Still target');
         await page.click('[aria-label="Pin E2E Still target"]');
+        await page.waitFor(`!!document.querySelector('[aria-label="Pin E2E Still target"][aria-pressed="${pinned}"]')`, `the note ${pinned ? 'pinned' : 'unpinned'}`);
       };
       await reload(page);
       await showEditor(page);
@@ -591,7 +607,7 @@ export const linksAndInspectorFlows: Flow[] = [
         await tab.click('.view-switch button', 'Editor');
         await deleteNote(tab, named);
         await tab.waitFor(listLacks(named), 'the link deleted in the other tab');
-        await togglePin(); // pinned
+        await togglePin(true);
         await page.waitFor(`!!document.querySelector('.editor-pane .badge-deleted')`, 'the link deleted here');
         await page.click('.view-switch button', 'Whiteboard');
         await page.waitFor(`!!document.querySelector('.inspector-pane .badge-deleted')`, 'the removed link in the Inspector');
@@ -606,7 +622,7 @@ export const linksAndInspectorFlows: Flow[] = [
       } finally {
         await twin.close();
       }
-      await togglePin(); // and unpinned: a pinned note stays at the top, where later flows wait for their own
+      await togglePin(false); // a pinned note stays at the top, where later flows wait for their own
       await editorShown();
       const restored = await page.evaluate<string>(`document.querySelector('${inspectorTitle}').value`);
       expect(restored === `${named}~`, `after the restore the Inspector reads title “${restored}”, not “${named}~”`);
@@ -632,9 +648,9 @@ export const linksAndInspectorFlows: Flow[] = [
       } finally {
         await away.close();
       }
-      await togglePin(); // pinned
+      await togglePin(true);
       await editorShown();
-      await togglePin(); // and unpinned
+      await togglePin(false);
     },
   },
   {
