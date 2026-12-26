@@ -8,6 +8,8 @@ import {
   busyDatabase,
   clickLineEnd,
   clickUndo,
+  closeTrash,
+  deleteNote,
   eventually,
   expect,
   focusBodyEnd,
@@ -15,6 +17,7 @@ import {
   listLacks,
   listNames,
   newNote,
+  openTrash,
   pickItem,
   pickSuggestion,
   reload,
@@ -25,6 +28,7 @@ import {
   waitReady,
   type Flow,
 } from './helpers';
+import { moveTo } from './movedBlocks';
 
 export const linksAndInspectorFlows: Flow[] = [
   {
@@ -301,7 +305,7 @@ export const linksAndInspectorFlows: Flow[] = [
   },
   {
     id: 'F84',
-    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was; typed in its notes while a save is slow, away and straight back, or in the centre and straight to the whiteboard, nothing is missing',
+    name: 'Inspector: a link with short notes, opened again, doesn’t move “+ Add node”, and going back to it before another link has loaded doesn’t show it as it was; typed in its notes while a save is slow, away and straight back, or in the centre and straight to the whiteboard, nothing is missing; and an editor that mounts long after the switch, or again after a restore, shows what is stored then',
     platforms: BOTH,
     async run(target) {
       const { page, platform } = target;
@@ -386,9 +390,9 @@ export const linksAndInspectorFlows: Flow[] = [
       await editorShown();
       expect((await noteText()) === 'typed on', `back at the link, its notes read “${await noteText()}”, not “typed on”`);
 
-      // A switch to the whiteboard reads the link after saving, and the Inspector's editor for it starts
-      // from that read, not from its own copy, which the store here tells about only later. The clock is
-      // set back a day, so no time tells the older copy from the newer.
+      // The Inspector's editor reads the link as it mounts: after a switch to the whiteboard it shows what
+      // the switch saved, though the Inspector's own copy, which the store here tells about only later, does
+      // not. The clock is set back a day, so no time tells the older copy from the newer.
       const centreTitle = '.editor-pane .title-input';
       const inspectorTitle = '.inspector-editor .title-input';
       const shownInInspector = async (title: string, body: string, when: string) => {
@@ -459,8 +463,8 @@ export const linksAndInspectorFlows: Flow[] = [
         );
         expect((await copies()) === copiesBefore, 'typing on made a conflict copy');
 
-        // “← Back” shows the link as the Inspector reads it then, not as a switch read it before: here
-        // another tab wrote it since, at the very same time on the clock.
+        // “← Back” shows the link as it is stored then: here another tab wrote it since, at the very same
+        // time on the clock.
         if (platform === 'browser') {
           await focusBodyEnd(page);
           await page.type(' [[E2E Still other');
@@ -508,6 +512,75 @@ export const linksAndInspectorFlows: Flow[] = [
         await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: clockBack.identifier });
       }
       await reload(page); // the clock as it is again
+
+      // The editor can mount long after the switch, and meanwhile the move of a line out of the link is
+      // undone. Held here: React's next render, which it asks for through a message port; the store and
+      // the editor on screen go on.
+      const named = 'Still named?+?';
+      await showEditor(page);
+      await newNote(page, 'E2E Moved out');
+      await selectNote(page, named);
+      await focusBodyEnd(page);
+      await page.press('Enter');
+      await page.type('leaving line');
+      await sleep(SAVE_MS);
+      await moveTo(page, 'leaving line', 'E2E Moved out');
+      await page.evaluate(`(() => {
+        const post = MessagePort.prototype.postMessage;
+        window.e2eHeld = [];
+        MessagePort.prototype.postMessage = function (...message) { window.e2eHeld.push([this, message]); };
+        window.e2eRender = () => {
+          MessagePort.prototype.postMessage = post;
+          for (const [port, message] of window.e2eHeld) post.apply(port, message);
+        };
+      })()`);
+      try {
+        await page.click('.view-switch button', 'Whiteboard');
+        await page.waitFor('window.e2eHeld.length > 0', 'the switch, saved and read, waiting to be shown');
+        await clickUndo(page);
+        await page.waitFor(`document.querySelector('${EDITOR}')?.textContent.includes('leaving line')`, 'the move undone, in the editor still on screen');
+        expect(!(await page.count(notes)), 'the Inspector’s editor mounted before the move was undone');
+      } finally {
+        await page.evaluate('window.e2eRender()');
+      }
+      await editorShown();
+      expect((await noteText()).includes('leaving line'), `mounted after the undo, the notes read “${await noteText()}”, without the line that came back`);
+      // Deleted and restored while selected: the editor that comes back shows what is stored then, here a
+      // title typed in another tab after the restore. A pin here is a write, so this tab reads again.
+      if (platform !== 'browser') return;
+      const togglePin = async () => {
+        await page.hover('.entity-row', 'E2E Still target');
+        await page.click('[aria-label="Pin E2E Still target"]');
+      };
+      await reload(page);
+      await showEditor(page);
+      await selectNote(page, named);
+      const twin = await target.openSecondTab!();
+      try {
+        const tab = twin.page;
+        await waitReady(tab);
+        await tab.click('.view-switch button', 'Editor');
+        await deleteNote(tab, named);
+        await tab.waitFor(listLacks(named), 'the link deleted in the other tab');
+        await togglePin(); // pinned
+        await page.waitFor(`!!document.querySelector('.editor-pane .badge-deleted')`, 'the link deleted here');
+        await page.click('.view-switch button', 'Whiteboard');
+        await page.waitFor(`!!document.querySelector('.inspector-pane .badge-deleted')`, 'the removed link in the Inspector');
+        await openTrash(tab);
+        await tab.click(`[aria-label="Restore ${named}"]`);
+        await closeTrash(tab);
+        await selectNote(tab, named);
+        await tab.click(centreTitle);
+        await tab.press('End');
+        await tab.type('~');
+        await sleep(SAVE_MS);
+      } finally {
+        await twin.close();
+      }
+      await togglePin(); // and unpinned: a pinned note stays at the top, where later flows wait for their own
+      await editorShown();
+      const restored = await page.evaluate<string>(`document.querySelector('${inspectorTitle}').value`);
+      expect(restored === `${named}~`, `after the restore the Inspector reads title “${restored}”, not “${named}~”`);
     },
   },
   {
@@ -618,12 +691,25 @@ export const linksAndInspectorFlows: Flow[] = [
       });
       await kept('editor', `${centre} .title-input`, OTHER, 'another note opened, then typing in the Inspector');
 
+      // A switch of the view gives way to typing in any editor, not only in the one it would open: here the
+      // link shown in the Inspector, while the Editor tab would open the note.
+      await selectNote(page, note);
+      await page.click(`${EDITOR} .relation-chip`, OTHER);
+      await page.waitFor(`!!document.querySelector('${inspector} .ProseMirror')`, 'the link beside its note');
+      await toBoard();
+      await page.waitFor(`!!document.querySelector('.canvas-viewport') && !!document.querySelector('${inspector} .ProseMirror')`, 'the same link on the whiteboard');
+      await whileBusy(async () => {
+        await toEditor();
+        await typeTitle(inspector, ' still');
+      });
+      await kept('whiteboard', `${inspector} .title-input`, ' still', 'the Editor tab, then a title typed in another link');
+
       // All of it was saved.
       await reload(page);
       await showEditor(page);
       await selectNote(page, note);
       await eventually(() => valueOf(EDITOR), (text) => text.endsWith(' five six'), (text) => `the note reads “${text}” after a reload`);
-      await selectNote(page, 'late more');
+      await selectNote(page, 'late more still');
       await eventually(() => valueOf(EDITOR), (text) => text === 'inside', (text) => `the link’s notes read “${text}” after a reload`);
     },
   },

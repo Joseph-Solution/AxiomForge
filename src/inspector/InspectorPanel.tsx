@@ -14,7 +14,7 @@ import { relationModeLabel } from './connections';
 import type { RecordUndo } from '../ui/undoHistory';
 import { RelationMembers } from './RelationMembers';
 
-const loadEntityEditor = () => import('../workspace/EntityEditor').then((m) => ({ default: m.EntityEditor }));
+const loadEntityEditor = () => import('../workspace/EntityEditor').then((m) => ({ default: m.InspectorEditor }));
 
 interface InspectorData {
   entity: Entity | null;
@@ -39,10 +39,6 @@ interface InspectorPanelProps {
   editorOpen: boolean;
   /** A relation focused from a chip or backlink; null = inspect `selected`. */
   focusId: string | null;
-  /** The selected entity as a switch just read it: the editor mounted for it starts from this. */
-  handoff: Entity | null;
-  /** The editor here has read its entity, so the handoff is spent. */
-  onHandoffRead: () => void;
   /** The user edited the title or the body of this relation here. */
   onEdit: (relationId: string) => void;
   onInspect: (relationId: string | null) => void;
@@ -121,8 +117,7 @@ interface RelationViewProps extends InspectorPanelProps {
 }
 
 function RelationView(props: RelationViewProps) {
-  const { relation, roles, editable, onOpen, onOpenInEditor, onOpenLink, onError, onUndoable, EntityEditor, retryEntityEditor } = props;
-  const { handoff, onHandoffRead, onEdit } = props;
+  const { relation, roles, editable, onOpen, onOpenInEditor, onOpenLink, onError, onUndoable, EntityEditor, retryEntityEditor, onEdit } = props;
   const edited = useCallback(() => onEdit(relation.id), [onEdit, relation.id]);
   const deleted = relation.deletedAt != null;
   return (
@@ -141,15 +136,7 @@ function RelationView(props: RelationViewProps) {
           {editable && (
             <div className="inspector-editor">
               <LazyBoundary key={relation.id} compact fallback={<p className="muted small">Loading…</p>} onError={onError} onRetry={retryEntityEditor}>
-                <EntityEditor
-                  key={relation.id}
-                  entity={handoff?.id === relation.id ? handoff : relation}
-                  compact
-                  onError={onError}
-                  onOpenLink={onOpenLink}
-                  onRead={onHandoffRead}
-                  onEdit={edited}
-                />
+                <EntityEditor key={relation.id} id={relation.id} onError={onError} onOpenLink={onOpenLink} onEdit={edited} />
               </LazyBoundary>
               <button className="link-button small" onClick={() => onOpenInEditor(relation.id)}>
                 Open in editor ↗

@@ -39,7 +39,7 @@ async function still(page: Page, want: string, what: string, editor = EDITOR) {
 /** The lines of `got`, in any order: where a returned block goes is not what these flows are about. */
 const sorted = (got: string) => got.split('|').sort().join('|');
 
-async function moveTo(page: Page, lineStart: string, target: string) {
+export async function moveTo(page: Page, lineStart: string, target: string) {
   await page.hover(`${EDITOR} p`, lineStart);
   await page.waitFor(`!!document.querySelector('[aria-label="Drag to move block"]')`, `the handle of "${lineStart}"`);
   await page.click('[aria-label="Drag to move block"]');

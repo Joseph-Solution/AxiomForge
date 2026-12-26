@@ -69,18 +69,12 @@ export default function App() {
   const selectedId = selected?.id ?? null;
   // Updated together with `selected` (not during render) so refresh() never sees a stale id.
   const selectedIdRef = useRef<string | null>(null);
-  // What a switch to the whiteboard read after saving, for the editor it mounts in the Inspector,
-  // whose own copy may not be reloaded yet. That one mount only: it and any navigation drop it.
-  const [handoff, setHandoff] = useState<Entity | null>(null);
-  const dropHandoff = useCallback(() => setHandoff(null), []);
-  const viewRef = useLatest(centerView);
 
   const setSelectedEntity = useCallback((entity: Entity | null) => {
     selectedIdRef.current = entity?.id ?? null;
     setSelected(entity);
     setFocusId(null);
     setToShow(null);
-    setHandoff(null);
   }, []);
   const clearSelected = useCallback(() => setSelectedEntity(null), [setSelectedEntity]);
 
@@ -223,21 +217,20 @@ export default function App() {
       setJustCreatedId(null);
       setReveal(null); // a block shown earlier is not shown again when its note is opened later
       setSelectedEntity(entity);
-      return { entity };
+      return true;
     },
     [pendingSaved, setSelectedEntity],
   );
 
   const switchView = useCallback(
     async (view: CenterView) => {
-      const stillAsked = intent.ask(view === 'editor' ? selectedIdRef.current : null);
+      const stillAsked = intent.ask();
       if (!(await pendingSaved())) return;
       const id = selectedIdRef.current;
       const fresh = id ? await graphStore.getEntity(id) : null;
       // No await from this check to the switch: an edit typed in between would be left behind.
       if (!stillAsked()) return;
       if (selectedIdRef.current === id) setSelected(fresh);
-      setHandoff(view === 'whiteboard' && selectedIdRef.current === id ? fresh : null);
       setToShow(null); // the board opened again later stays where it was left
       setCenterView(view);
     },
@@ -247,9 +240,8 @@ export default function App() {
   /** Open an entity in the editor; with a block, show that block (a block link). */
   const openInEditor = useCallback(
     async (id: string, blockId?: string | null) => {
-      intent.ask(id); // a switch asked for earlier is off
-      // Off itself once a newer one is asked for, or this note is typed in in the Inspector.
-      if (!(await select(id, () => intent.stillOpening(id)))) return;
+      // Off once something newer is asked for, or this note is typed in in the Inspector.
+      if (!(await select(id, intent.ask(id)))) return;
       setCenterView('editor');
       if (blockId) setReveal({ entityId: id, blockId, nonce: ++revealCount.current });
     },
@@ -263,24 +255,20 @@ export default function App() {
       try {
         const entity = await graphStore.getEntity(id);
         if (!entity || entity.deletedAt != null) throw new UserNotice(`${quoted(name)} was deleted in another window.`);
-        const read = await select(id, stillAsked);
-        if (!read) return;
-        setHandoff(viewRef.current === 'editor' ? read.entity : null);
+        if (!(await select(id, stillAsked))) return;
         setCenterView('whiteboard');
         setToShow({ id, kind, name });
       } catch (e) {
         reportError(e);
       }
     },
-    [intent, reportError, select, setCenterView, viewRef],
+    [intent, reportError, select, setCenterView],
   );
 
   /** Inspect a link, or the selection again (null): after pending edits are saved, as `select` does. */
   const inspect = useCallback(
     async (relationId: string | null) => {
-      if (!(await pendingSaved())) return;
-      setFocusId(relationId);
-      setHandoff(null);
+      if (await pendingSaved()) setFocusId(relationId);
     },
     [pendingSaved],
   );
@@ -393,8 +381,6 @@ export default function App() {
         selected={selected}
         editorOpen={centerView === 'editor'}
         focusId={focusId}
-        handoff={handoff}
-        onHandoffRead={dropHandoff}
         onEdit={intent.typedInInspector}
         onInspect={(id) => void inspect(id)}
         onOpen={(id, blockId) => void openInEditor(id, blockId)}

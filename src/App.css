@@ -663,7 +663,8 @@
   margin-bottom: 8px;
 }
 
-.title-input {
+.title-input,
+.title-space {
   display: block;
   width: 100%;
   font: inherit;
@@ -1478,7 +1479,8 @@ button:disabled {
   color: var(--text-muted);
 }
 
-.title-input.compact {
+.title-input.compact,
+.title-space.compact {
   font-size: 1.15rem;
   margin-bottom: 4px;
 }
