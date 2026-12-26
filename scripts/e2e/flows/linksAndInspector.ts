@@ -289,6 +289,10 @@ export const linksAndInspectorFlows: Flow[] = [
       await chips('E2E Swap other');
       await page.click(`${EDITOR} .relation-chip`, 'E2E Swap other');
       await row('E2E Swap other');
+      // Unpinned again: a pinned note stays at the top of the list, where later flows wait for their own.
+      await page.hover('.entity-row', 'E2E Swap first');
+      await page.click('[aria-label="Pin E2E Swap first"]');
+      await page.waitFor(`document.body.innerText.includes('Unpinned “E2E Swap first”')`, 'the note unpinned');
       await noError('at the end');
     },
   },
