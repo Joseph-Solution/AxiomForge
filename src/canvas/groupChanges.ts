@@ -9,7 +9,9 @@ export type Places = ReadonlyMap<string, Point>;
 
 /** Every place shifted by `by`. */
 export function shifted(places: Places, by: Point, round: (n: number) => number = (n) => n): Map<string, Point> {
-  return new Map([...places].map(([id, { x, y }]) => [id, { x: round(x + by.x), y: round(y + by.y) }]));
+  const to = new Map<string, Point>();
+  for (const [id, { x, y }] of places) to.set(id, { x: round(x + by.x), y: round(y + by.y) });
+  return to;
 }
 
 /** The write of a move: the place of each card, and nothing else of it. */

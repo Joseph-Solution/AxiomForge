@@ -56,7 +56,13 @@ export function visibleBoard(board: Board, nodesById: ReadonlyMap<string, BoardN
   const edges: DrawnEdge[] = [];
   const labels: DrawnEdge[] = [];
   for (const edge of board.edges) {
-    const geometry = geometryOf(edge, nodesById.get(edge.from)!, nodesById.get(edge.to)!);
+    const from = nodesById.get(edge.from)!;
+    const to = nodesById.get(edge.to)!;
+    // Nowhere near: its curve and label stay within twice its bend of its two ends. Working that out costs far
+    // less than the geometry, which a drag of many cards would otherwise redo for every edge at every step.
+    const reach = 2 * Math.abs(edge.bend) + LABEL_MARGIN;
+    if (!keep.has(edge.id) && !touches(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.max(from.x + from.w, to.x + to.w), Math.max(from.y + from.h, to.y + to.h), reach)) continue;
+    const geometry = geometryOf(edge, from, to);
     const { start, end, mid } = geometry;
     // The curve stays inside the triangle of its ends and its control point.
     const control = curveControl(geometry);
