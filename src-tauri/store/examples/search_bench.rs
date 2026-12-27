@@ -97,7 +97,7 @@ fn main() {
         store.checkpoint().unwrap();
         println!("\n{size} notes: filled in {:.1} s, file {:.1} MB", filled / 1000.0, std::fs::metadata(&path).unwrap().len() as f64 / 1e6);
         for term in ["龘", "龘靐", "龘靐知", "项", "项目", "项目项", "a", "no", "note", "龘 note", "项目 学习", "zz"] {
-            let request = json!({ "op": "listSummaries", "terms": term.split(' ').collect::<Vec<_>>(), "skipInline": true });
+            let request = json!({ "op": "listSummaries", "terms": term.split(' ').collect::<Vec<_>>(), "skipBareLinks": true });
             let found = ask(&mut store, &request).as_array().unwrap().len();
             let ms = median((0..15).map(|_| time(|| drop(store.handle(&request.to_string())))).collect());
             println!("  search {term:<8} {found:>7} found {ms:>9.2} ms");

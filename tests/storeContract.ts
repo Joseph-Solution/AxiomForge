@@ -970,7 +970,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         reloaded.close();
       });
 
-      test('skipBareLinks leaves out plain links only, until they are upgraded, with and without a search', async () => {
+      test('skipBareLinks leaves out inline and explicit bare links, returning them when named, noted or widened, and leaving them out again when stripped', async () => {
         const profile = harness.newProfile();
         const store = profile.open();
         await store.init();
@@ -984,31 +984,105 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect(await ids({ kind: 'relation' })).toEqual([made.id]);
         expect((await store.listSummaries()).map((s) => s.id).sort()).toEqual([a, b, link, made.id].sort());
 
-        // A chip alone promotes the link. Its name is searchable too.
+        // A chip alone gives the link text and shows it in All; clearing its notes hides it again.
         const inNotes = await store.createBinaryLink(link, b);
         await store.saveContent(link, textDoc([chipNode(inNotes.id, b)]));
         expect((await store.listSummaries({ search: 'beta' })).map((s) => s.id)).toContain(link);
         expect(await ids({ search: 'beta' })).toContain(link);
         await store.saveContent(link, '');
+        expect(await ids()).not.toContain(link);
 
-        // Each kind of upgrade shows it, for good.
+        // Title, custom role, or 3rd slot puts a link in All; removing title or 3rd slot hides it again.
         const c = await addEntity(store, '', { title: 'Gamma' });
         const titled = await store.createBinaryLink(a, c);
         const renamed = await store.createBinaryLink(a, c);
         const widened = await store.createBinaryLink(a, c);
-        expect(await ids()).toEqual([a, b, c, made.id, link].sort());
+        expect(await ids()).toEqual([a, b, c, made.id].sort());
         await store.patchEntity(titled.id, { title: 'Named' });
         await store.patchRole((await store.getRelationRoles(renamed.id))[0].id, { roleName: 'claim' });
-        await store.linkRole({ relationId: widened.id, targetId: b, roleName: 'member' });
-        const shown = [a, b, c, made.id, link, titled.id, renamed.id, widened.id].sort();
-        expect(await ids()).toEqual(shown);
+        const extra = await store.linkRole({ relationId: widened.id, targetId: b, roleName: 'member' });
+        expect(await ids()).toEqual([a, b, c, made.id, titled.id, renamed.id, widened.id].sort());
         await store.patchEntity(titled.id, { title: '' });
+        await store.unlinkRole(extra.id);
+        const shown = [a, b, c, made.id, renamed.id].sort();
         expect(await ids()).toEqual(shown);
+        expect((await store.listSummaries({ kind: 'relation' })).map((s) => s.id)).toContain(titled.id);
         store.close();
         const reloaded = profile.open();
         await reloaded.init();
         expect(await ids({}, reloaded)).toEqual(shown);
         reloaded.close();
+      });
+
+      test('skipBareLinks rules 1-3: explicit shapes, block slots, Trash ends, interleaved order, folder counts and getRelations', async () => {
+        const store = await newStore();
+        const a = await addEntity(store, 'Block line', { title: 'Alpha' });
+        const b = await addEntity(store, 'Target line', { title: 'Beta' });
+        const c = await addEntity(store, '', { title: 'Gamma' });
+        const d = await addEntity(store, '', { title: 'Delta' });
+        const blockId = 'blk-1';
+
+        const inlineWhole = (await typeLink(store, a, b)).id;
+        const inlineBlock = (await store.createBinaryLink(a, b, { targetBlockId: blockId })).id;
+        const explicitBare = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] })).id;
+        const explicitTitled = (await store.createRelation({ title: 'Supports', roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] })).id;
+        const explicitTexted = (await store.createRelation({ content: textDoc('Own note'), roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] })).id;
+        const explicitThird = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }, { targetId: c, roleName: 'member' }] })).id;
+        const explicitOne = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }] })).id;
+        const explicitEmpty = (await store.createRelation({})).id;
+        const explicitOtherRoles = (await store.createRelation({ roles: [{ targetId: a, roleName: 'member' }, { targetId: b, roleName: 'member' }] })).id;
+        const explicitDupRole = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'source' }] })).id;
+        const explicitBlock = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, targetBlockId: blockId, roleName: 'target' }] })).id;
+        const oneTrashedEnd = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: c, roleName: 'target' }] })).id;
+        const bothTrashedEnds = (await store.createRelation({ roles: [{ targetId: c, roleName: 'source' }, { targetId: d, roleName: 'target' }] })).id;
+
+        // Trash c (one end of oneTrashedEnd) and d (both ends of bothTrashedEnds).
+        await store.deleteEntity(c);
+        await store.deleteEntity(d);
+        expect((await store.getEntity(oneTrashedEnd))!.deletedAt).toBeNull();
+        expect((await store.getEntity(bothTrashedEnds))!.deletedAt).not.toBeNull();
+        // Restoring an explicit bare link whose both ends are trashed keeps it active, still out of All.
+        await store.restoreEntity(bothTrashedEnds);
+        expect((await store.getEntity(bothTrashedEnds))!.deletedAt).toBeNull();
+
+        const all = await store.listSummaries({ skipBareLinks: true });
+        const allIds = all.map((s) => s.id).sort();
+        const expectedInAll = [
+          a, b, explicitTitled, explicitTexted, explicitThird, explicitOne, explicitEmpty,
+          explicitOtherRoles, explicitDupRole, explicitBlock,
+        ].sort();
+        expect(allIds).toEqual(expectedInAll);
+        expect((await store.listSummaryTexts({ skipBareLinks: true })).map((s) => s.id).sort()).toEqual(expectedInAll);
+
+        // Relations shows all active relations (bare ones too), and pickers/listSummaries() without skipBareLinks keep all.
+        const relIds = (await store.listSummaries({ kind: 'relation' })).map((s) => s.id);
+        for (const hidden of [inlineWhole, inlineBlock, explicitBare, oneTrashedEnd, bothTrashedEnds]) {
+          expect(allIds).not.toContain(hidden);
+          expect(relIds).toContain(hidden);
+        }
+
+        // Batch getRelations returns requested relations with their slots and trashed targets in one call.
+        expect(await store.getRelations([])).toEqual([]);
+        const batch = await store.getRelations([explicitBare, oneTrashedEnd]);
+        expect(batch.map((r) => r.relation.id).sort()).toEqual([explicitBare, oneTrashedEnd].sort());
+        expect(batch.find((r) => r.relation.id === oneTrashedEnd)!.roles.find((r) => r.roleName === 'target')?.target?.title).toBe('Gamma');
+
+        // Interleaved notes + >200 explicit bare links: no short, doubled or missing rows, and folder counts match.
+        const folder = await store.createFolder({ name: 'Mixed' });
+        const keptNotes: string[] = [];
+        for (let i = 0; i < 210; i++) {
+          const link = await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] });
+          await store.setFolder([{ id: link.id, folderId: folder.id }]);
+          if (i % 10 === 0) {
+            const n = await addEntity(store, '', { title: `Page note ${i}` });
+            await store.setFolder([{ id: n, folderId: folder.id }]);
+            keptNotes.push(n);
+          }
+        }
+        const pagedAll = await store.listSummaries({ skipBareLinks: true });
+        expect(new Set(pagedAll.map((s) => s.id)).size).toBe(pagedAll.length);
+        expect(pagedAll.filter((s) => s.folderId === folder.id).map((s) => s.id).sort()).toEqual(keptNotes.sort());
+        expect((await store.listSummaries({ kind: 'relation' })).filter((s) => s.folderId === folder.id)).toHaveLength(210);
       });
 
       test('a write that fails changes no summary', async () => {

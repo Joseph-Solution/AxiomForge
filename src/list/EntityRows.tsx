@@ -11,6 +11,7 @@ import { useToday } from '../ui/useToday';
 import { formatRelative } from './formatRelative';
 import { SPACE_MENU, entityMenu, folderMenu, menuSubject, type EntityAction, type FolderAction, type ListMenuTarget, type SpaceAction } from './listMenu';
 import { dateOf, folderTree, listRows, type FolderView, type ListRow, type ListSort } from './listRows';
+import { useRelationNames, visibleUntitledRelationIds } from './relationNames';
 import { ROW_HEIGHT, visibleRows, type ListViewport } from './visibleRows';
 
 /** A folder dragged in the list. Its id; read only from a drag that started in this list. */
@@ -217,6 +218,10 @@ export function EntityRows(props: EntityRowsProps) {
 
   const keep = renamingId !== null ? `folder ${renamingId}` : focusedKey;
   const focused = keep === null ? -1 : rows.findIndex((row) => keyOf(row) === keep);
+  const visible = useMemo(() => visibleRows(rows.length, viewport, focused), [rows.length, viewport, focused]);
+  const relationNames = useRelationNames(useMemo(() => visibleUntitledRelationIds(rows, visible), [rows, visible]));
+  const named = (e: EntitySummary) => { const n = relationNames.get(e.id); return n && n !== e.name ? { ...e, name: n } : e; };
+  const menuEntity = menu && subject?.kind === 'entity' ? named(subject.entity) : null;
 
   const menuProps = { near: nearMenu, onClose: closeMenu };
   /** The row the menu is for is outlined. */
@@ -259,7 +264,7 @@ export function EntityRows(props: EntityRowsProps) {
           </div>
         )}
         <ul style={{ height: rows.length * ROW_HEIGHT }}>
-          {visibleRows(rows.length, viewport, focused).map((index) => {
+          {visible.map((index) => {
             const row = rows[index];
             const key = keyOf(row);
             const place = { top: index * ROW_HEIGHT, height: ROW_HEIGHT, '--depth': row.depth } as React.CSSProperties;
@@ -331,7 +336,8 @@ export function EntityRows(props: EntityRowsProps) {
                 </li>
               );
             }
-            const { entity, position, path } = row;
+            const { position, path } = row;
+            const entity = named(row.entity);
             const pinned = entity.pinnedAt !== null;
             return (
               <li
@@ -403,8 +409,8 @@ export function EntityRows(props: EntityRowsProps) {
           })}
         </ul>
       </div>
-      {menu && subject?.kind === 'entity' && (
-        <ContextMenu {...menuProps} opening={menu.opening} label={`Menu of ${subject.entity.name}`} items={entityMenu(subject.entity)} onPick={(action) => onEntityAction(subject.entity, action)} />
+      {menu && menuEntity && (
+        <ContextMenu {...menuProps} opening={menu.opening} label={`Menu of ${menuEntity.name}`} items={entityMenu(menuEntity)} onPick={(action) => onEntityAction(menuEntity, action)} />
       )}
       {menu && subject?.kind === 'folder' && (
         <ContextMenu

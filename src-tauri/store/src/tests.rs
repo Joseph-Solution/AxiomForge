@@ -627,3 +627,59 @@ fn a_field_the_store_does_not_know_is_refused() {
     }
     assert_eq!(call(&mut store, json!({ "op": "listViews" }))["version"], version, "nothing was written");
 }
+
+#[test]
+fn list_summaries_skip_bare_links_checks_explicit_slots_in_both_paths() {
+    let mut store = Store::open(":memory:").unwrap();
+    let rel = |id: &str, origin: &str, title: Option<&str>, text: &str| {
+        json!({
+            "id": id, "kind": "relation", "title": title, "parentId": null, "content": "", "props": {},
+            "linkOrigin": origin, "createdAt": 1, "updatedAt": 1, "deletedAt": null, "plainText": text,
+            "deleteCause": null, "hostId": null, "linkTargets": [], "titleStamp": 0, "pinnedAt": null, "folderId": null
+        })
+    };
+    let slot = |id: &str, rel_id: &str, target: &str, block: Option<&str>, role: &str, order: i64| {
+        json!({ "id": id, "relationId": rel_id, "targetId": target, "targetBlockId": block, "roleName": role, "sortOrder": order })
+    };
+    let mut entities = vec![
+        note("A"),
+        note("B"),
+        rel("inline-bare", "inline", None, ""),
+        rel("explicit-bare", "explicit", None, ""),
+        rel("explicit-block", "explicit", None, ""),
+        rel("explicit-custom", "explicit", None, ""),
+        rel("explicit-one", "explicit", None, ""),
+        rel("explicit-titled", "explicit", Some("T"), ""),
+    ];
+    let mut roles = vec![
+        slot("r1", "explicit-bare", "A", None, "source", 0),
+        slot("r2", "explicit-bare", "B", None, "target", 1),
+        slot("r3", "explicit-block", "A", None, "source", 0),
+        slot("r4", "explicit-block", "B", Some("blk"), "target", 1),
+        slot("r5", "explicit-custom", "A", None, "member", 0),
+        slot("r6", "explicit-custom", "B", None, "member", 1),
+        slot("r7", "explicit-one", "A", None, "source", 0),
+        slot("r8", "explicit-titled", "A", None, "source", 0),
+        slot("r9", "explicit-titled", "B", None, "target", 1),
+    ];
+    call(&mut store, json!({ "op": "commit", "expectedVersion": null, "writes": { "entities": entities.clone(), "roles": roles.clone() } }));
+    let mut ids: Vec<String> = call(&mut store, json!({ "op": "listSummaries", "terms": [], "skipBareLinks": true }))["data"]
+        .as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+    ids.sort();
+    assert_eq!(ids, ["A", "B", "explicit-block", "explicit-custom", "explicit-one", "explicit-titled"]);
+
+    // Exceed the 200-candidate threshold so the full-table scan branch runs too.
+    entities.clear();
+    roles.clear();
+    for i in 0..210 {
+        let id = format!("bulk-{i}");
+        entities.push(rel(&id, "explicit", None, ""));
+        roles.push(slot(&format!("bs-{i}"), &id, "A", None, "source", 0));
+        roles.push(slot(&format!("bt-{i}"), &id, "B", None, "target", 1));
+    }
+    call(&mut store, json!({ "op": "commit", "expectedVersion": null, "writes": { "entities": entities, "roles": roles } }));
+    let mut bulk_ids: Vec<String> = call(&mut store, json!({ "op": "listSummaries", "terms": [], "skipBareLinks": true }))["data"]
+        .as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+    bulk_ids.sort();
+    assert_eq!(bulk_ids, ["A", "B", "explicit-block", "explicit-custom", "explicit-one", "explicit-titled"]);
+}
