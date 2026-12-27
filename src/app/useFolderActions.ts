@@ -44,7 +44,7 @@ interface FolderActionsOptions {
   search: SearchOptions;
   setSearch: Dispatch<SetStateAction<SearchOptions>>;
   setShowTrash: (show: boolean) => void;
-  create: (kind: 'note' | 'relation', folderId?: string | null) => Promise<void>;
+  create: (kind: 'note' | 'relation', folderId?: string | null) => Promise<unknown>;
   history: UndoHistory;
   offerUndo: RecordUndo;
   reportError: (error: unknown) => void;

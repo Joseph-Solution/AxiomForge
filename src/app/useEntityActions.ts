@@ -13,6 +13,16 @@ import type { CenterView } from '../ui/viewState';
 import { folderRefusal } from './useFolderActions';
 import type { Toast } from './useNotifications';
 
+/** A new note's card on the whiteboard, made with it ("New note here"): the board stays in view. */
+export interface NewCard {
+  id: string;
+  placement: { viewId: string; x: number; y: number };
+  /** Saves what was typed for it meanwhile; its undo waits for that. Never rejects. */
+  made: () => Promise<void>;
+  /** Whether it is still to be selected. */
+  keeps: () => boolean;
+}
+
 interface EntityActionsOptions {
   intent: SwitchIntent;
   pendingSaved: () => Promise<boolean>;
@@ -51,32 +61,45 @@ export function useEntityActions(options: EntityActionsOptions) {
   } = options;
 
   const create = useCallback(
-    async (kind: 'note' | 'relation', folderId: string | null = null) => {
-      const stillAsked = intent.ask(''); // the new one is opened, unless another is asked for meanwhile
-      if (!(await pendingSaved())) return;
+    /** False if nothing was made (the failure is shown). */
+    async (kind: 'note' | 'relation', folderId: string | null = null, card?: NewCard) => {
+      // The new one is opened, or with a card selected, unless another is asked for meanwhile.
+      const stillAsked = card ? intent.select(card.id) : intent.ask('');
+      if (!(await pendingSaved())) return false;
+      let entity: Entity;
       try {
         // Filled in once the write says the id: an undo waits for the write, so it has it by then.
         const ids: string[] = [];
         const done = (async () => {
-          const entity = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote({ folderId }));
-          ids.push(entity.id);
-          return entity;
+          const made = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote(card ? { id: card.id, placement: card.placement } : { folderId }));
+          ids.push(made.id);
+          await card?.made();
+          return made;
         })();
         history.record(activatedStep(graphStore, ids, { label: `New ${kind}`, what: `the new ${kind}` }), done);
-        const entity = await done;
+        entity = await done;
+      } catch (e) {
+        reportError(folderId ? folderRefusal(e, 'That folder') : e);
+        return false;
+      }
+      // The note is made, whatever the reads after it do.
+      try {
         if (folderId) setFolderOpen(folderId, true);
         setSearch(clearedFor);
         setShowTrash(false);
         const fresh = await graphStore.getEntity(entity.id);
-        if (stillAsked()) {
-          setCenterView('editor'); // a new entity is for typing into
-          setJustCreatedId(entity.id);
+        if (stillAsked() && (!card || card.keeps())) {
+          if (!card) {
+            setCenterView('editor'); // a new entity is for typing into
+            setJustCreatedId(entity.id);
+          }
           setSelectedEntity(fresh);
         }
-        await refresh();
       } catch (e) {
-        reportError(folderId ? folderRefusal(e, 'That folder') : e);
+        reportError(e);
       }
+      await refresh().catch(reportError);
+      return true;
     },
     [history, intent, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],
   );

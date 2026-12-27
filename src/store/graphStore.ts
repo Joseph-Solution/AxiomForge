@@ -297,11 +297,19 @@ export class GraphStore implements IGraphStore {
     return this.read((tx) => tx.listEntities({ ...listQuery(filter), includeDeleted: !!filter.includeDeleted }));
   }
 
-  async createNote({ id = newId(), title, folderId = null }: CreateNoteInput = {}): Promise<Entity> {
+  async createNote({ id = newId(), title, folderId = null, placement }: CreateNoteInput = {}): Promise<Entity> {
+    if (placement && !(Number.isFinite(placement.x) && Number.isFinite(placement.y))) throw new Error('createNote: a place is two finite numbers');
     const titleStamp = this.nextStamp();
     return this.write(async (tx) => {
       if (folderId !== null && !isLive((await tx.folders()).get(folderId))) throw new StateChangedError([folderId]);
-      return toEntity(await putNewNote(tx, () => this.now(), id, title, titleStamp, folderId));
+      if (placement && !(await tx.listViews()).some((view) => view.id === placement.viewId)) throw new StateChangedError([placement.viewId]);
+      const row = await putNewNote(tx, () => this.now(), id, title, titleStamp, folderId);
+      if (placement) {
+        const { viewId, x, y } = placement;
+        tx.putPlacement(storedPlacement({ viewId, entityId: id, x, y, styleJson: '{}' }));
+        tx.putPlacementStamp(viewId, id, titleStamp);
+      }
+      return toEntity(row);
     });
   }
 

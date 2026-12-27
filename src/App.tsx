@@ -371,6 +371,7 @@ export default function App() {
               onDelete={(entity) => void remove(entity)}
               onError={reportError}
               onUndoable={offerUndo}
+              onNewNote={(card) => create('note', null, card)}
               show={toShow}
               picks={picks}
               onGroup={setGroupCount}

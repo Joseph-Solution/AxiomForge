@@ -91,6 +91,11 @@ export interface CreateNoteInput {
   title?: string;
   /** The folder it is made in, in the same write. One that is deleted or missing throws StateChangedError, and nothing is written. */
   folderId?: string | null;
+  /**
+   * Its card on a board, in the same write: the card's top left corner. A view that doesn't exist throws
+   * StateChangedError, a place that is not a finite number an Error, and nothing is written.
+   */
+  placement?: { viewId: string; x: number; y: number };
 }
 
 export interface CreateRelationInput {
