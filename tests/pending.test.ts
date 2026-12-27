@@ -69,6 +69,15 @@ describe('what a board shows before it is loaded', () => {
     expect(dataLoaded(writeLanded(held, second)).has('a')).toBe(false);
   });
 
+  test('a removal asked for is held until it fails, or data loaded after it landed, and draws nothing', () => {
+    const asked = holdAll(none, 'removed', [['card', true]], first);
+    expect(asked.get('card')?.removed).toBeDefined();
+    expect(shownPlaces(asked, null).size).toBe(0);
+    expect(dataLoaded(asked)).toBe(asked);
+    expect(writeFailed(asked, first).size).toBe(0);
+    expect(dataLoaded(writeLanded(asked, first)).size).toBe(0);
+  });
+
   test('other cards are left alone', () => {
     const pending = hold(hold(none, 'card', 'at', one, first), 'other', 'at', two, second);
     const landed = dataLoaded(writeLanded(pending, first));

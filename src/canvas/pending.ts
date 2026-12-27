@@ -2,13 +2,14 @@
 // it. A part goes when that write fails, or with data loaded after the write landed; values are never compared.
 // The drag in progress is no part of it. See docs/architecture/canvas.md#data.
 
-import type { PlacementPart } from '../store/interface';
 import type { Point } from './board';
 
 interface PartValues {
   at: Point;
   size: { width?: number; height?: number };
   style: string;
+  /** Its removal or hiding has been asked for: draws nothing, but it isn't asked for twice. */
+  removed: true;
 }
 
 interface Held<T> {
@@ -18,7 +19,8 @@ interface Held<T> {
   landed?: boolean;
 }
 
-type PendingCard = { readonly [P in PlacementPart]?: Held<PartValues[P]> };
+type Part = keyof PartValues;
+type PendingCard = { readonly [P in Part]?: Held<PartValues[P]> };
 export type Pending = ReadonlyMap<string, PendingCard>;
 
 /** The cards a drag has hold of, and where; `id` is the one under the pointer. */
@@ -28,11 +30,11 @@ export interface Dragged {
 }
 
 /** A write has been asked for: the card shows what it sets from here on, over an earlier write's. */
-export const hold = <P extends PlacementPart>(pending: Pending, id: string, part: P, value: PartValues[P], write: object): Pending =>
+export const hold = <P extends Part>(pending: Pending, id: string, part: P, value: PartValues[P], write: object): Pending =>
   holdAll(pending, part, [[id, value]], write);
 
 /** `hold` for the many cards of one write, with one copy of the map however many there are. */
-export function holdAll<P extends PlacementPart>(pending: Pending, part: P, values: Iterable<readonly [string, PartValues[P]]>, write: object): Pending {
+export function holdAll<P extends Part>(pending: Pending, part: P, values: Iterable<readonly [string, PartValues[P]]>, write: object): Pending {
   const next = new Map(pending);
   for (const [id, value] of values) next.set(id, { ...next.get(id), [part]: { value, write } });
   return next;

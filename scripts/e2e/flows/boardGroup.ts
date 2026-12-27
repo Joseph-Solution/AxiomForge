@@ -145,6 +145,7 @@ async function moving({ page, platform }: Target): Promise<void> {
   await letGo(true);
   await page.waitFor(`!!document.querySelector('.toast-error')`, 'the failed move reported');
   await allAt(page, before, 'a move that failed');
+  await page.click('.toast-error button', 'Dismiss'); // the long message can cover a card on a small window
   await sleep(SAVE_MS);
   await undo(page);
   await allAt(page, cards(again), 'Ctrl+Z after a failed move');

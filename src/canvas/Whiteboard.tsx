@@ -21,7 +21,7 @@ import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, 
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
-import { dataLoaded, shownPlaces, type Dragged, type Pending } from './pending';
+import { dataLoaded, holdAll, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
 import { removeChanges } from './groupChanges';
@@ -205,14 +205,24 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
    */
   const removeFromBoard = (nodes: readonly BoardNode[]) => {
     if (!viewId) return;
-    const changes = removeChanges(viewId, nodes, data?.placements ?? []);
+    viewportRef.current?.focus({ preventScroll: true }); // the card may go: the next key is still the board's
+    const left = nodes.filter((n) => !pending.get(n.id)?.removed);
+    const changes = removeChanges(viewId, left, data?.placements ?? []);
     if (changes.length === 0) return;
-    const one = nodes.length === 1 ? nodes[0] : null;
+    const one = left.length === 1 ? left[0] : null;
     const name = one ? `“${one.label}”` : `${changes.length} cards`;
     const text = one?.hideOnRemove
       ? { label: `Hid ${name} on the board`, what: `hiding ${name}` }
       : { label: `Removed ${name} from the board`, what: `the removal of ${name} from the board` };
-    place(changes, text, { toast: true }).catch(onError);
+    const write = place(changes, text, { toast: true });
+    setPending((current) => holdAll(current, 'removed', changes.map((c) => [c.entityId, true] as const), write));
+    write.then(
+      () => setPending((current) => writeLanded(current, write)),
+      (error: unknown) => {
+        setPending((current) => writeFailed(current, write));
+        onError(error);
+      },
+    );
   };
   /** Delete for the group: nothing on a held key's repeat, nor while a card is dragged or a box is drawn. */
   const removeGroup = (repeat: boolean) => {
@@ -227,8 +237,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       const target = event.target as Element;
       if (event.key === 'Escape') {
         if (!target.closest?.('input, textarea, [contenteditable="true"]')) endGroup();
-        // On the board itself or on nothing. A focused card has its own keys (onNodeKey).
-      } else if (removes(event.key) && (target === document.body || target === viewportRef.current)) deleteGroup.current(event.repeat);
+        // On the board itself. A focused card has its own keys (onNodeKey).
+      } else if (removes(event.key) && target === viewportRef.current) deleteGroup.current(event.repeat);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -372,7 +382,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     // A card or the board is being dragged with another button: that goes on, and nothing is asked.
     if (drag.current || box.current?.moved || event.buttons & ~2) return;
     const at = toWorld(event.clientX, event.clientY);
-    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn ? pieceAt(drawn, at) : null);
+    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null) // the Menu key on the area: the board's menu;
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {

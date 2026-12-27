@@ -6,7 +6,7 @@ import type { Target } from '../targets';
 import { PAINTED, middleOf, onLargeBoard, paintedAt } from './farBoard';
 import { allAt, drag, gripOn, movedTogether, placesOf, redo, take, toast, undo } from './boardGroup';
 import { A, B, C, HUB, bareAt, box, click, drawBox, focus, grouped, makeGroup, node, plain, release, select, tool, withOwnCards } from './boardSelect';
-import { BOTH, MENU_CLOSED, MENU_OPEN, SAVE_MS, clickUndo, eventually, expect, holdWrites, menuItems, pickItem, rightClickAt, type Flow } from './helpers';
+import { BOTH, MENU_CLOSED, MENU_OPEN, SAVE_MS, clickUndo, eventually, expect, holdWrites, menuItems, pickItem, rightClickAt, rowCenter, type Flow } from './helpers';
 
 const ALL = [A, B, C, HUB];
 /** The group's menu, for `n` cards, and no other item. */
@@ -30,6 +30,10 @@ async function stays(page: Page, names: string[], group: string[], what: string)
 const automatic = (page: Page, name: string) => page.evaluate<boolean>(`document.querySelector('${node(name)}').classList.contains('auto')`);
 const cross = (name: string) => `.board-node[aria-label="${name}"] .node-remove`;
 const onNothing = (page: Page) => page.evaluate(`document.activeElement.blur()`);
+const onTheBoard = (page: Page) => page.evaluate(`document.querySelector('.canvas-viewport').focus()`);
+const boardFocused = async (page: Page, what: string) => expect(await page.evaluate<boolean>(`document.activeElement.matches('.canvas-viewport')`), `the board does not have the focus after ${what}`);
+/** A note of its own, off the board, for the list's ×. */
+const SPARE = { id: 'e2e-f98-spare', title: 'F98 spare' };
 /** A key held down: the browser says so on each repeat. */
 async function repeated(page: Page, key: 'Delete' | 'Backspace'): Promise<void> {
   const code = key === 'Delete' ? 46 : 8;
@@ -53,6 +57,7 @@ async function byKeys({ page }: Target): Promise<void> {
   await page.press('Delete');
   await onBoard(page, [C], 'Delete on a card of the group');
   await toast(page, 'Removed 2 cards from the board');
+  await boardFocused(page, 'a removal by key');
   expect((await page.count('.toast')) === 1, `${await page.count('.toast')} messages for one removal`);
   expect((await page.text('.item-row.selected .entity-name')) === A, 'the removal changed what the list has selected');
   // The card that had the focus is gone: the keys work all the same. One step brings all back, and the group.
@@ -65,10 +70,15 @@ async function byKeys({ page }: Target): Promise<void> {
   await onBoard(page, ALL, 'Undo in the message');
   await grouped(page, [A, B], 'after Undo in the message');
 
-  // On nothing, with Backspace.
+  // On the board itself, with Backspace. On nothing the key does nothing: something done in the list or the
+  // Inspector can leave the focus there.
   await onNothing(page);
+  await page.press('Delete');
   await page.press('Backspace');
-  await onBoard(page, [C], 'Backspace on nothing');
+  await stays(page, ALL, [A, B], 'Delete on nothing');
+  await onTheBoard(page);
+  await page.press('Backspace');
+  await onBoard(page, [C], 'Backspace on the board');
   await undo(page);
   await grouped(page, [A, B], 'after the undo of Backspace');
 
@@ -91,9 +101,20 @@ async function byKeys({ page }: Target): Promise<void> {
     await stays(page, ALL, [A, B], `Delete on ${where}`);
   }
 
+  // × on a row of the list takes its row with it, and the focus: the group is not the next key's.
+  await page.clickAt(await rowCenter(page, SPARE.title));
+  await makeGroup(page);
+  await page.mouse('mouseMoved', await rowCenter(page, SPARE.title), { button: 'none' });
+  await page.click(`[aria-label="Delete ${SPARE.title}"]`);
+  await page.waitFor(`!document.querySelector('[aria-label="Delete ${SPARE.title}"]')`, 'the row gone');
+  expect(await page.evaluate<boolean>(`document.activeElement === document.body`), 'the focus did not fall on nothing');
+  await page.press('Delete');
+  await stays(page, ALL, [A, B], 'Delete after × on a row of the list');
+  await undo(page);
+
   // A held key takes nothing off.
-  for (const where of ['a card of the group', 'nothing']) {
-    if (where === 'nothing') await onNothing(page);
+  for (const where of ['a card of the group', 'the board']) {
+    if (where === 'the board') await onTheBoard(page);
     else await focus(page, A);
     await repeated(page, 'Delete');
     await repeated(page, 'Backspace');
@@ -136,6 +157,7 @@ async function byKeys({ page }: Target): Promise<void> {
   expect(await page.evaluate<boolean>(`!!document.elementFromPoint(${at.x}, ${at.y})?.closest(${JSON.stringify(cross(A))})`), 'a click for the × would land elsewhere');
   await page.clickAt(at);
   await onBoard(page, [B, C, HUB], '× on a card of the group');
+  await boardFocused(page, '×');
   await grouped(page, [B, C], 'after ×');
   await undo(page);
   await grouped(page, [A, B, C], 'after the undo of ×');
@@ -219,6 +241,42 @@ async function saving({ page, platform }: Target): Promise<void> {
   await allAt(page, cards, 'the undo of the move');
   await sleep(SAVE_MS);
 
+  // Delete twice while the removal is still being saved: it is asked for once, and one Ctrl+Z is all of it.
+  await makeGroup(page);
+  letGo = await holdWrites(page, platform);
+  await focus(page, A);
+  await page.press('Delete');
+  await sleep(150);
+  await page.press('Delete');
+  await sleep(150);
+  await letGo();
+  await onBoard(page, [C], 'Delete twice');
+  await sleep(SAVE_MS);
+  await undo(page);
+  await onBoard(page, ALL, 'one Ctrl+Z after Delete twice');
+  await sleep(SAVE_MS);
+
+  // The group's menu while the removal of one of its cards is being saved: that one is left out.
+  await makeGroup(page);
+  await click(page, C, CTRL);
+  await grouped(page, [A, B, C], 'three cards, one to be taken off');
+  letGo = await holdWrites(page, platform);
+  await page.evaluate(`document.querySelector(${JSON.stringify(cross(C))}).click()`);
+  await sleep(150);
+  await menuOf(page, A);
+  await pickItem(page, 'Remove 3 from the board');
+  await sleep(150);
+  await letGo();
+  await onBoard(page, [], 'the menu after × still being saved'); // the automatic hub goes with its members
+  await toast(page, 'Removed 2 cards from the board');
+  await sleep(SAVE_MS);
+  await undo(page);
+  await onBoard(page, [A, B, HUB], 'the undo of the menu’s removal');
+  await sleep(SAVE_MS);
+  await undo(page);
+  await onBoard(page, ALL, 'the undo of ×');
+  await sleep(SAVE_MS);
+
   // A removal not yet saved, then a move of the same cards: the move is refused, and the removal stands.
   await makeGroup(page);
   letGo = await holdWrites(page, platform);
@@ -250,6 +308,7 @@ async function saving({ page, platform }: Target): Promise<void> {
   await letGo(true);
   await page.waitFor(`!!document.querySelector('.toast-error')`, 'the failed removal reported');
   await stays(page, ALL, [A, B], 'a removal that failed');
+  await boardFocused(page, 'a removal that failed');
   await page.click('.toast-error button', 'Dismiss');
   await undo(page);
   await allAt(page, c, 'Ctrl+Z after a failed removal');
@@ -275,6 +334,7 @@ async function byMenu({ page }: Target): Promise<void> {
   await menuOf(page, B);
   await pickItem(page, 'Remove 2 from the board');
   await onBoard(page, [C], 'Remove 2 from the board');
+  await boardFocused(page, 'a removal by the menu');
   await toast(page, 'Removed 2 cards from the board');
   await undo(page);
   await grouped(page, [A, B], 'after the undo of the menu’s removal');
@@ -344,6 +404,22 @@ async function painted({ page }: Target): Promise<void> {
   await back();
   await sleep(SAVE_MS);
   await page.click(tool('Move view'));
+
+  // The Menu key on the board's area: the board's menu, whatever is painted in the middle.
+  const middle = await page.center('.canvas-viewport');
+  const at = await middleOf(page, grid(17));
+  await page.mouse('mouseMoved', corner, { button: 'none' });
+  await page.mouse('mousePressed', corner, { buttons: 1 });
+  await page.mouse('mouseMoved', { x: corner.x + middle.x - at.x, y: corner.y + middle.y - at.y }, { buttons: 1 });
+  await release(page, { x: corner.x + middle.x - at.x, y: corner.y + middle.y - at.y });
+  await page.mouse('mouseMoved', { x: 2, y: 2 }, { button: 'none' });
+  await eventually(() => paintedAt(page, middle), (now) => !now.endsWith(',0'), () => 'no card is painted in the middle');
+  await page.evaluate(`document.querySelector('.canvas-viewport').focus()`);
+  await page.press('ContextMenu');
+  await page.waitFor(MENU_OPEN, 'the menu from the Menu key on the board');
+  const onArea = (await menuItems(page)).join(' | ');
+  expect(onArea.includes('Fit'), `the Menu key on the painted board offers ${onArea}`);
+  await closeMenu(page);
 }
 
 export const boardRemoveFlows: Flow[] = [
@@ -358,7 +434,7 @@ export const boardRemoveFlows: Flow[] = [
         await withHub(target);
         await saving(target);
         await byMenu(target);
-      });
+      }, [SPARE]);
       await onLargeBoard(target, () => painted(target));
     },
   },
