@@ -59,6 +59,10 @@ export class UndoHistory {
   private redoable: Entry[] = [];
   /** Counts recorded steps: a new step while an undo runs means that undo can't be redone. */
   private generation = 0;
+  /** Counts what a key pressed before it can't have meant: a new step, one that didn't go through, steps gone. */
+  private surprises = 0;
+  /** That count when a key was last pressed, not repeated. */
+  private held = 0;
   /** Undo and redo run one at a time, in the order asked (a held Ctrl+Z). */
   private queue: Promise<unknown> = Promise.resolve();
   private readonly limit: number;
@@ -79,18 +83,42 @@ export class UndoHistory {
     if (this.undoable.length > this.limit) this.undoable.splice(0, this.undoable.length - this.limit);
     this.redoable = [];
     this.generation++;
+    this.surprises++;
     this.onChange();
     void entry.done.then((ok) => {
-      if (!ok && remove(this.undoable, entry)) this.onChange();
+      if (ok) return;
+      this.surprises++;
+      if (remove(this.undoable, entry)) this.onChange();
     });
   }
 
-  undo(): Promise<UndoOutcome> {
-    return this.enqueue(() => this.apply('undo'));
+  /**
+   * Call as a key is pressed or a button clicked, before anything is awaited: undo() and redo() given the
+   * result do nothing once something unexpected has happened since. `repeat` is a key event's (left out for a
+   * button): a held key's repeats stand for its first press, so call it for every key, whoever takes it.
+   */
+  press(repeat?: boolean): number {
+    if (repeat) return this.held;
+    if (repeat === false) this.held = this.surprises;
+    return this.surprises;
   }
 
-  redo(): Promise<UndoOutcome> {
-    return this.enqueue(() => this.apply('redo'));
+  surprisedSince(pressed: number): boolean {
+    return pressed !== this.surprises;
+  }
+
+  /** Something unexpected, also from outside: what a key must have saved first failed. */
+  surprise(): void {
+    this.surprises++;
+  }
+
+  /** `only`: nothing, unless that step is the next one (a toast's button). */
+  undo(pressed = this.surprises, only?: UndoStep): Promise<UndoOutcome> {
+    return this.enqueue(() => this.apply('undo', pressed, only));
+  }
+
+  redo(pressed = this.surprises, only?: UndoStep): Promise<UndoOutcome> {
+    return this.enqueue(() => this.apply('redo', pressed, only));
   }
 
   /** The step Ctrl+Z would undo now (the toast offers Undo only for it). */
@@ -109,7 +137,9 @@ export class UndoHistory {
     const before = this.undoable.length + this.redoable.length;
     this.undoable = this.undoable.filter(keep);
     this.redoable = this.redoable.filter(keep);
-    if (this.undoable.length + this.redoable.length !== before) this.onChange();
+    if (this.undoable.length + this.redoable.length === before) return;
+    this.surprises++;
+    this.onChange();
   }
 
   /** Everything was replaced (a backup restored): nothing before it can be undone. */
@@ -117,6 +147,7 @@ export class UndoHistory {
     this.undoable = [];
     this.redoable = [];
     this.generation++;
+    this.surprises++;
     this.onChange();
   }
 
@@ -126,33 +157,29 @@ export class UndoHistory {
     return next;
   }
 
-  private async apply(direction: 'undo' | 'redo'): Promise<UndoOutcome> {
-    for (;;) {
-      const entry = (direction === 'undo' ? this.undoable : this.redoable).at(-1);
-      if (!entry) return { kind: 'empty' };
-      if (!(await entry.done)) {
-        remove(this.undoable, entry); // its own write failed: there is nothing to undo
-        continue;
-      }
-      const stack = direction === 'undo' ? this.undoable : this.redoable;
-      if (stack.at(-1) !== entry) continue; // a step was recorded or forgotten while it waited
-      const generation = this.generation;
-      try {
-        await (direction === 'undo' ? entry.step.undo() : entry.step.redo!());
-      } catch (error) {
-        if (!isRefusal(error)) return { kind: 'failed', step: entry.step, error };
-        remove(this.undoable, entry);
-        remove(this.redoable, entry);
-        this.onChange();
-        return { kind: 'refused', step: entry.step, error };
-      }
-      remove(direction === 'undo' ? this.undoable : this.redoable, entry);
-      if (direction === 'redo') this.undoable.push(entry);
-      // A step recorded meanwhile cleared what could be redone; this undo goes with it.
-      else if (entry.step.redo && generation === this.generation) this.redoable.push(entry);
+  private async apply(direction: 'undo' | 'redo', pressed: number, only?: UndoStep): Promise<UndoOutcome> {
+    const entry = (direction === 'undo' ? this.undoable : this.redoable).at(-1);
+    if (!entry || (only && entry.step !== only)) return { kind: 'empty' };
+    const written = await entry.done;
+    // Nothing is done in place of what was meant. Nothing unexpected also means `entry` is still the next one.
+    if (!written || this.surprisedSince(pressed)) return { kind: 'empty' };
+    const generation = this.generation;
+    try {
+      await (direction === 'undo' ? entry.step.undo() : entry.step.redo!());
+    } catch (error) {
+      this.surprises++;
+      if (!isRefusal(error)) return { kind: 'failed', step: entry.step, error };
+      remove(this.undoable, entry);
+      remove(this.redoable, entry);
       this.onChange();
-      return { kind: 'done', step: entry.step };
+      return { kind: 'refused', step: entry.step, error };
     }
+    remove(direction === 'undo' ? this.undoable : this.redoable, entry);
+    if (direction === 'redo') this.undoable.push(entry);
+    // A step recorded meanwhile cleared what could be redone; this undo goes with it.
+    else if (entry.step.redo && generation === this.generation) this.redoable.push(entry);
+    this.onChange();
+    return { kind: 'done', step: entry.step };
   }
 }
 

@@ -402,8 +402,8 @@ export default function App() {
         {toast && (
           <div className="toast">
             <span>{toast.message}</span>
-            {toast.step && toast.offer === 'undo' && history.nextUndo() === toast.step && <button onClick={() => stepInOrder('undo')}>Undo</button>}
-            {toast.step && toast.offer === 'redo' && history.nextRedo() === toast.step && <button onClick={() => stepInOrder('redo')}>Redo</button>}
+            {toast.step && toast.offer === 'undo' && history.nextUndo() === toast.step && <button onClick={() => stepInOrder('undo', toast.step)}>Undo</button>}
+            {toast.step && toast.offer === 'redo' && history.nextRedo() === toast.step && <button onClick={() => stepInOrder('redo', toast.step)}>Redo</button>}
           </div>
         )}
       </div>

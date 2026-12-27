@@ -70,7 +70,7 @@ describe('UndoHistory', () => {
     expect(log).toEqual(['b written', 'undo b']);
   });
 
-  test('a step whose write failed goes away, and the undo takes the one before', async () => {
+  test('a step whose write failed goes away, and the undo asked for it takes no other', async () => {
     const { log, step } = world();
     const history = new UndoHistory();
     history.record(step('a'));
@@ -78,10 +78,226 @@ describe('UndoHistory', () => {
     history.record(step('b'), write.promise);
     const undone = history.undo();
     write.reject(new Error('disk full'));
-    expect(await undone).toMatchObject({ kind: 'done', step: { label: 'a' } });
+    expect((await undone).kind).toBe('empty');
+    expect(log).toEqual([]);
+    expect((await history.undo()).kind).toBe('done'); // asked again: now that is the older one
     expect(log).toEqual(['undo a']);
   });
 
+  test('a step recorded while an undo waits is not undone in its place', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    const write = deferred();
+    history.record(step('a'), write.promise);
+    const undone = history.undo();
+    history.record(step('b'));
+    write.resolve();
+    expect((await undone).kind).toBe('empty');
+    expect(log).toEqual([]);
+    expect(history.nextUndo()?.label).toBe('b');
+  });
+
+  test('two presses and the first step’s write fails: the second does nothing either', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    history.record(step('b'));
+    const write = deferred();
+    history.record(step('c'), write.promise);
+    const all = [history.undo(), history.undo()];
+    write.reject(new Error('disk full'));
+    expect((await Promise.all(all)).map((o) => o.kind)).toEqual(['empty', 'empty']);
+    expect(log).toEqual([]);
+  });
+
+  test('press, new step, press: the second press takes the new step', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    const write = deferred();
+    history.record(step('a'), write.promise);
+    const first = history.undo();
+    history.record(step('b'));
+    const second = history.undo();
+    write.resolve();
+    expect((await first).kind).toBe('empty');
+    expect(await second).toMatchObject({ kind: 'done', step: { label: 'b' } });
+    expect(log).toEqual(['undo b']);
+  });
+
+  test('a key held over slow saves walks back step by step, and a redo asked meanwhile redoes the last', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    const first = deferred();
+    history.record(step('b'), first.promise);
+    const second = deferred();
+    history.record(step('c'), second.promise);
+    const all = [history.undo(), history.undo(), history.undo(), history.redo()];
+    second.resolve();
+    await new Promise((r) => setTimeout(r, 5));
+    first.resolve();
+    await Promise.all(all);
+    expect(log).toEqual(['undo c', 'undo b', 'undo a', 'redo a']);
+  });
+
+  test('a redo takes the step asked for too: a new step meanwhile, or a failed redo, drops it', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    history.record(step('b', { redo: () => Promise.reject(new Error('database is locked')) }));
+    await history.undo();
+    await history.undo();
+    const redone = [history.redo(), history.redo(), history.redo()];
+    expect((await Promise.all(redone)).map((o) => o.kind)).toEqual(['done', 'failed', 'empty']);
+    expect(log).toEqual(['undo b', 'undo a', 'redo a']);
+  });
+
+  test('a redo waiting behind an undo when a new step is recorded: neither is taken', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    const write = deferred();
+    history.record(step('a'), write.promise);
+    const all = [history.undo(), history.redo()];
+    history.record(step('b'));
+    write.resolve();
+    expect((await Promise.all(all)).map((o) => o.kind)).toEqual(['empty', 'empty']);
+    expect(log).toEqual([]);
+  });
+
+  test('a write that failed is never undone, also when the history never heard of the failure', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory({
+      onChange: () => {
+        throw new Error('broken listener'); // record() ends before it listens to the write
+      },
+    });
+    const write = deferred();
+    expect(() => history.record(step('a'), write.promise)).toThrow('broken listener');
+    write.reject(new Error('disk full'));
+    expect((await history.undo()).kind).toBe('empty');
+    expect(log).toEqual([]);
+  });
+
+  test('an undo that fails or is refused drops what was asked behind it', async () => {
+    for (const error of [new Error('database is locked'), new StateChangedError(['b'])]) {
+      const { log, step } = world();
+      const history = new UndoHistory();
+      history.record(step('a'));
+      history.record(step('b', { undo: () => Promise.reject(error) }));
+      const all = await Promise.all([history.undo(), history.undo()]);
+      expect(all[1]!.kind).toBe('empty');
+      expect(log).toEqual([]);
+    }
+  });
+
+  test('a toast’s button asks for its own step only: a second click undoes no older one', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    const b = step('b');
+    history.record(b);
+    const pressed = history.press();
+    await Promise.all([history.undo(pressed, b), history.undo(pressed, b)]);
+    expect(log).toEqual(['undo b']);
+    await history.undo(); // two can be redone now, a first
+    const a = history.nextRedo()!;
+    await Promise.all([history.redo(pressed, a), history.redo(pressed, a)]);
+    expect(log).toEqual(['undo b', 'undo a', 'redo a']);
+  });
+
+  test('a held key’s repeats stand for its first press: after something unexpected, nothing until pressed anew', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    history.record(step('b'));
+    await history.undo(history.press(false));
+    await history.undo(history.press(true)); // undoing is expected: the hold goes on
+    expect(log).toEqual(['undo b', 'undo a']);
+    history.record(step('c'));
+    expect((await history.undo(history.press(true))).kind).toBe('empty');
+    expect((await history.redo(history.press(true))).kind).toBe('empty');
+    expect((await history.undo(history.press(false))).kind).toBe('done');
+    expect(log).toEqual(['undo b', 'undo a', 'undo c']);
+  });
+
+  test('steps forgotten or cleared while an undo waits: no other is taken; one asked after takes what is on top', async () => {
+    for (const gone of [(history: UndoHistory) => history.forget(['b']), (history: UndoHistory) => history.clear()]) {
+      const { log, step } = world();
+      const history = new UndoHistory();
+      history.record(step('a'));
+      const write = deferred();
+      history.record(step('b'), write.promise);
+      const before = history.undo();
+      gone(history);
+      const after = history.undo();
+      expect(history.surprisedSince(2)).toBe(true); // the count after the two steps: a waiting key is dropped
+      write.resolve();
+      expect((await before).kind).toBe('empty');
+      await after;
+      expect(log).toEqual(history.nextRedo() ? ['undo a'] : []);
+    }
+  });
+
+  test('forgetting what no step names drops nothing', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    const pressed = history.press();
+    history.forget(['elsewhere']);
+    await history.undo(pressed);
+    expect(log).toEqual(['undo a']);
+  });
+
+  test('a step recorded while an undo runs: keys pressed after it walk back from the new one', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    const running = deferred();
+    history.record(step('x'));
+    history.record(step('a', { undo: () => running.promise.then(() => void log.push('undo a')) }));
+    const first = history.undo();
+    await new Promise((r) => setTimeout(r, 0));
+    history.record(step('b'));
+    const behind = [history.undo(), history.undo()];
+    running.resolve();
+    await Promise.all([first, ...behind]);
+    expect(log).toEqual(['undo a', 'undo b', 'undo x']);
+  });
+
+  test('an undo that throws before its first await counts as failed too', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    history.record(
+      step('b', {
+        undo: () => {
+          throw new Error('broken');
+        },
+      }),
+    );
+    const outcomes = await Promise.all([history.undo(), history.undo()]);
+    expect(outcomes.map((o) => o.kind)).toEqual(['failed', 'empty']);
+    expect(log).toEqual([]);
+    expect(history.nextUndo()?.label).toBe('b');
+  });
+
+  test('random undo and redo, pressed at once or one by one, end the same (fixed seed)', async () => {
+    let seed = 12345;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let trial = 0; trial < 60; trial++) {
+      const limit = 2 + Math.floor(random() * 4);
+      const steps = Array.from({ length: 1 + Math.floor(random() * 6) }, (_, i) => ({ name: `s${i}`, redo: random() > 0.3 }));
+      const keys = Array.from({ length: 8 }, () => (random() < 0.55 ? 'undo' : 'redo') as 'undo' | 'redo');
+      const run = async (atOnce: boolean) => {
+        const { log, step } = world();
+        const history = new UndoHistory({ limit });
+        for (const { name, redo } of steps) history.record(step(name, redo ? {} : { redo: undefined }));
+        if (atOnce) await Promise.all(keys.map((command) => history[command](history.press())));
+        else for (const command of keys) await history[command](history.press());
+        return { log, undo: history.nextUndo()?.label, redo: history.nextRedo()?.label };
+      };
+      expect(await run(true)).toEqual(await run(false));
+    }
+  });
   test('a held Ctrl+Z: one step at a time, in order, never two at once', async () => {
     const running: string[] = [];
     let overlap = false;
