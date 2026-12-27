@@ -26,8 +26,8 @@ interface BoardLayerProps {
   drawn: DrawnBoard;
   /** Highlighted: the group, or with none the selected entity and the relation focused in the Inspector. */
   outlined: ReadonlySet<string>;
-  /** There is a group: each card says whether it is in it. */
-  grouped: boolean;
+  /** The group: its cards say that they are pressed. */
+  members: ReadonlySet<string>;
   /** Outlined: what the open menu is for, by its data-board-id. */
   menuId: string | null;
   /** Over a painted board (FarLayer.tsx): too small to read, so what is pointed at says its name. */
@@ -35,7 +35,7 @@ interface BoardLayerProps {
   actions: BoardActions;
 }
 
-export const BoardLayer = memo(function BoardLayer({ drawn, outlined, grouped, menuId, far, actions }: BoardLayerProps) {
+export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, actions }: BoardLayerProps) {
   const highlighted = (id: string) => outlined.has(id);
   return (
     <>
@@ -59,7 +59,7 @@ export const BoardLayer = memo(function BoardLayer({ drawn, outlined, grouped, m
         <LoopLabel key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} asked={loop.id === menuId} far={far} actions={actions} />
       ))}
       {drawn.nodes.map((node) => (
-        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={grouped ? highlighted(node.id) : undefined} asked={node.id === menuId} far={far} actions={actions} />
+        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} actions={actions} />
       ))}
     </>
   );

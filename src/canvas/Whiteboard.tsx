@@ -119,7 +119,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   useEffect(() => {
     onGroup(members.size);
     return () => onGroup(0);
-  }, [members, onGroup]);
+  }, [members.size, onGroup]);
 
   // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
@@ -433,6 +433,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const selectedOnBoard = selected ? nodesById.get(selected.id)?.placed === true : false;
   const canAddSelected = board && selected && selected.deletedAt == null && !selectedOnBoard && viewId;
   const addSelected = (at: Point) => {
+    endGroup(); // + Add is an ordinary action on the selected card
     if (!selected || !viewId) return;
     const name = `“${getDisplayName(selected)}”`;
     // One hidden on this board keeps its size and style, as when it is dropped.
@@ -567,7 +568,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           onFocus={onFocus}
           onBlur={() => setFocusedId(null)}
         >
-          {elements && size && <BoardLayer drawn={elements} outlined={outlined} grouped={members.size > 0} menuId={menuId} far={far} actions={actions} />}
+          {elements && size && <BoardLayer drawn={elements} outlined={outlined} members={members} menuId={menuId} far={far} actions={actions} />}
         </div>
 
         {board && board.nodes.length === 0 && (

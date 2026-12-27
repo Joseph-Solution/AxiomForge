@@ -38,7 +38,7 @@ async function grouped(page: Page, names: string[], what: string): Promise<void>
   const count = `${names.length} selected`;
   await eventually(
     () => seen(page),
-    (s) => s.outlined === list && s.pressed === `${list} …` && s.count === count && s.inspector === `Inspector|${count}`,
+    (s) => s.outlined === list && s.pressed === list && s.count === count && s.inspector === `Inspector|${count}`,
     (s) => `${what}: not a group of ${list}: ${JSON.stringify(s)}`,
   );
 }
@@ -249,6 +249,27 @@ async function onItsOwnCards({ page, platform }: Target): Promise<void> {
   await clickUndo(page);
   await grouped(page, [A, B, C], 'Undo');
   await page.press('Escape');
+  // The same with the selected card, which leaves no group: Undo brings it back, "+ Add" does not.
+  await makeGroup(page);
+  const wasAt = await placeOf(page, A);
+  const takeOffA = async () => {
+    await focus(page, A);
+    await page.press('Delete');
+    await plain(page, A, 'the selected card of a group of two taken off', '');
+  };
+  await takeOffA();
+  await clickUndo(page);
+  await grouped(page, [A, B], 'Undo of the card that ended the group');
+  await takeOffA();
+  await page.click('.canvas-add');
+  await plain(page, A, '+ Add after the card that ended the group');
+  // Back where it was, for what follows.
+  for (const where of [undefined, wasAt]) {
+    await sleep(SAVE_MS);
+    await page.press('z', CTRL);
+    await eventually(() => page.evaluate<boolean>(`!!document.querySelector('${node(A)}')`), (there) => there === !!where, () => `Ctrl+Z ${where ? 'did not bring the card back' : 'did not undo + Add'}`);
+  }
+  expect((await placeOf(page, A)) === wasAt, 'the card is not back where it was');
 
   // What is being typed in the Inspector is hidden, not taken away, and saved.
   await select(page, HUB, HUB_ID);
@@ -291,6 +312,12 @@ async function onPaintedBoard(page: Page): Promise<void> {
   await eventually(() => seen(page), (s) => s.inspector.includes(ONE.name), (s) => `a painted card is not selected: ${JSON.stringify(s)}`);
   const before = await elements();
   const colour = await paintedAt(page, await edge());
+  /** The left side of a card of the grid, where its outline is. */
+  const sideOf = async (n: number) => {
+    const at = { x: (n % 16) * 260 - 100, y: 9000 + Math.floor(n / 16) * 150 };
+    return paintedAt(page, await middleOf(page, at));
+  };
+  const [member, outsider] = [await sideOf(40), await sideOf(100)];
   await page.clickAt(await spot(TWO), { modifiers: CTRL });
   await count(2);
   // A press with no move before it, as a finger's: the element is made first.
@@ -305,6 +332,8 @@ async function onPaintedBoard(page: Page): Promise<void> {
   const after = await elements();
   expect(after === before, `a group of 5 on a painted board: ${after} elements, not ${before}`);
   expect((await paintedAt(page, await edge())) !== colour, 'a card of the group is not outlined in the painting');
+  expect((await sideOf(40)) !== member, 'another card of the group is not outlined in the painting');
+  expect((await sideOf(100)) === outsider, 'a card outside the group is outlined in the painting');
   await page.press('Escape');
   await eventually(async () => paintedAt(page, await edge()), (now) => now === colour, (now) => `the outline is left painted: ${now}, not ${colour}`);
 }
