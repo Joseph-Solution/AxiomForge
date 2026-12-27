@@ -39,7 +39,8 @@ async function still(page: Page, want: string, what: string, editor = EDITOR) {
 /** The lines of `got`, in any order: where a returned block goes is not what these flows are about. */
 const sorted = (got: string) => got.split('|').sort().join('|');
 
-export async function moveTo(page: Page, lineStart: string, target: string) {
+/** `beforeEnter` runs with the target chosen; with it, the move is not waited for. */
+export async function moveTo(page: Page, lineStart: string, target: string, beforeEnter?: () => Promise<void>) {
   await page.hover(`${EDITOR} p`, lineStart);
   await page.waitFor(`!!document.querySelector('[aria-label="Drag to move block"]')`, `the handle of "${lineStart}"`);
   await page.click('[aria-label="Drag to move block"]');
@@ -50,8 +51,9 @@ export async function moveTo(page: Page, lineStart: string, target: string) {
   await page.waitFor(`document.activeElement?.matches('.move-picker-search')`, 'the search box focused');
   await page.type(target);
   await page.waitFor(`document.querySelector('${MENU} [role="option"][aria-selected="true"]')?.textContent.includes(${JSON.stringify(target)})`, 'the target offered first');
+  await beforeEnter?.();
   await page.press('Enter');
-  await page.waitFor(`document.querySelector('.toast:not(.toast-error)')?.textContent.startsWith(${JSON.stringify(`Moved to “${target}”`)})`, 'the message');
+  if (!beforeEnter) await page.waitFor(`document.querySelector('.toast:not(.toast-error)')?.textContent.startsWith(${JSON.stringify(`Moved to “${target}”`)})`, 'the message');
 }
 
 /** A note with these lines, one of them ending in a [[link]] to `linked`. Each is typed as an undo step of its own. */
