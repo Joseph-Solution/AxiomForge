@@ -6,7 +6,6 @@
 
 import { contentVersion } from '../core/version';
 import type { PlacementWrite, StagedEdit } from './interface';
-import { ALL_PARTS, writtenParts } from './storeHelpers';
 
 /** The synchronous subset of Web Storage that staging needs. */
 export interface SyncKeyValue {
@@ -248,21 +247,17 @@ interface StagedSetting {
 }
 
 /**
- * The layout is staged under two keys (store-api.md#the-stored-format, decision #143): settings, and
- * the calls older builds staged, under the key they know; this build's calls under one they don't, so
- * they can neither drop them nor read them as whole writes. Raise a key's version when an older build
- * could no longer read it, and read the older forms in toLayoutMap. 1, unwritten: before calls had
- * stamps.
+ * The form the layout is staged in. Raise it when an older build could no longer read it, and read the
+ * older forms in toLayoutMap (store-api.md#the-stored-format). 1, unwritten: before calls had stamps.
  */
 const LAYOUT_VERSION = 2;
-const CALLS_VERSION = 3;
 
-const isFromNewerBuild = (parsed: unknown, version: number): boolean => isObject(parsed) && typeof parsed.version === 'number' && parsed.version > version;
+const isFromNewerBuild = (parsed: unknown): boolean => isObject(parsed) && typeof parsed.version === 'number' && parsed.version > LAYOUT_VERSION;
 
 /** What can be read of a staged layout, also one an older build left: a form it can't have written is left out. */
-function toLayoutMap(parsed: unknown, version: number): LayoutMap {
+function toLayoutMap(parsed: unknown): LayoutMap {
   const map: LayoutMap = { placements: [], settings: {} };
-  if (!isObject(parsed) || isFromNewerBuild(parsed, version)) return map;
+  if (!isObject(parsed) || isFromNewerBuild(parsed)) return map;
   // Version 1 kept a move's time as `at`, from the same clock. Its settings had none, and null to forget one.
   for (const call of Array.isArray(parsed.placements) ? parsed.placements : []) {
     if (!isObject(call) || typeof call.id !== 'string' || typeof call.viewId !== 'string' || !Array.isArray(call.writes)) continue;
@@ -285,15 +280,8 @@ function isPlacementWrite(write: unknown, viewId: string): write is PlacementWri
   const isPlacement = (p: unknown) =>
     p === null ||
     (isObject(p) && p.viewId === viewId && p.entityId === write.entityId && Number.isFinite(p.x) && Number.isFinite(p.y) && size(p.width) && size(p.height) && typeof p.styleJson === 'string' && isJson(p.styleJson));
-  const { only } = write;
-  const parts = only === undefined || (Array.isArray(only) && only.every((part) => (ALL_PARTS as readonly unknown[]).includes(part)));
-  return parts && isPlacement(write.placement) && (write.expect === undefined || isPlacement(write.expect));
+  return isPlacement(write.placement) && (write.expect === undefined || isPlacement(write.expect));
 }
-
-const merged = (older: LayoutMap, calls: LayoutMap): LayoutMap => ({
-  placements: [...older.placements, ...calls.placements].sort((a, b) => a.stamp - b.stamp),
-  settings: older.settings,
-});
 
 /** Where the last stamp given out is kept. One for every database: it only has to go up. */
 const LAST_STAMP_KEY = 'axiomforge:last-stamp';
@@ -306,13 +294,11 @@ const LAST_STAMP_KEY = 'axiomforge:last-stamp';
 export class StagedLayout {
   private readonly storage: SyncKeyValue | null;
   private readonly key: string;
-  private readonly callsKey: string;
   private lastStamp = 0;
 
   constructor(storage: SyncKeyValue | null, key: string) {
     this.storage = storage;
     this.key = key;
-    this.callsKey = `${key}:calls`;
   }
 
   /**
@@ -340,14 +326,6 @@ export class StagedLayout {
     return landed >= stamp && landed <= Math.max(now, this.latest());
   }
 
-  /**
-   * Whether a stored stamp must stay rather than give way to `stamp`. Null when no stamp has been given
-   * out since, so none stored can be newer and there is nothing to read.
-   */
-  newerThan(stamp: number, now: number): ((stored: number) => boolean) | null {
-    return this.latest() > stamp ? (stored) => this.isAsNew(stored, stamp, now) : null;
-  }
-
   /** The last stamp any window gave out, as far as this one can tell. */
   private latest(): number {
     try {
@@ -359,7 +337,12 @@ export class StagedLayout {
 
   /** What can't be read goes from the storage too. What a newer build left is its own to read. */
   tidy(): void {
-    this.update(() => {});
+    try {
+      const raw = this.storage?.getItem(this.key) ?? null;
+      if (raw !== null && !isFromNewerBuild(parse(raw))) this.update(() => {});
+    } catch {
+      // Harmless: it is left out of every read.
+    }
   }
 
   stagePlacements(call: StagedPlacements): void {
@@ -395,15 +378,16 @@ export class StagedLayout {
   }
 
   /**
-   * This call has landed: it goes, and so does every older call it covers, each part of each card of
-   * it having been written since. One it covers in part stays whole, for the next start to judge
-   * against the database's stamps: a call is written whole or not at all.
+   * This call has landed: it goes, and so does what older calls staged for the same cards. Every
+   * window shares this storage, so a call another window left behind must not undo a newer move.
+   * Also after a replay: an older call whose replay failed is still here.
    */
   settlePlacements(landed: StagedPlacements): void {
-    const set = new Map(landed.writes.map((w) => [w.entityId, writtenParts(w)]));
-    const covered = (w: PlacementWrite) => writtenParts(w).every((part) => set.get(w.entityId)?.includes(part));
+    const ids = new Set(landed.writes.map((w) => w.entityId));
     this.update((map) => {
-      map.placements = map.placements.filter((call) => !(call.viewId === landed.viewId && call.stamp <= landed.stamp && call.writes.every(covered)));
+      map.placements = map.placements
+        .map((call) => (call.viewId === landed.viewId && call.stamp <= landed.stamp ? { ...call, writes: call.writes.filter((w) => !ids.has(w.entityId)) } : call))
+        .filter((call) => call.writes.length > 0);
     });
   }
 
@@ -414,40 +398,21 @@ export class StagedLayout {
     });
   }
 
-  /** Both keys as one, the calls in the order of their stamps. */
   private read(): LayoutMap {
-    return merged(this.readKey(this.key, LAYOUT_VERSION), this.readKey(this.callsKey, CALLS_VERSION));
-  }
-
-  private readKey(key: string, version: number): LayoutMap {
     try {
-      return toLayoutMap(parse(this.storage?.getItem(key) ?? null), version);
+      return toLayoutMap(parse(this.storage?.getItem(this.key) ?? null));
     } catch {
       return { placements: [], settings: {} }; // unreachable: nothing staged
     }
   }
 
-  /** `change` sees both keys as one. A call it adds is this build's; each call stays under its key. */
   private update(change: (map: LayoutMap) => void): void {
     if (!this.storage) return;
-    const older = this.readKey(this.key, LAYOUT_VERSION);
-    const map = merged(older, this.readKey(this.callsKey, CALLS_VERSION));
+    const map = this.read();
     change(map);
-    const theirs = new Set(older.placements.map((call) => call.id));
-    const ofTheirs = map.placements.filter((call) => theirs.has(call.id));
-    const ofOurs = map.placements.filter((call) => !theirs.has(call.id));
-    this.put(this.key, LAYOUT_VERSION, { placements: ofTheirs, settings: map.settings });
-    this.put(this.callsKey, CALLS_VERSION, { placements: ofOurs, settings: {} });
-  }
-
-  private put(key: string, version: number, map: LayoutMap): void {
     try {
-      if (map.placements.length > 0 || Object.keys(map.settings).length > 0) this.storage!.setItem(key, JSON.stringify({ version, ...map }));
-      else {
-        // Only what is there: a removal could overtake what another tab is still handing over.
-        const raw = this.storage!.getItem(key);
-        if (raw !== null && !isFromNewerBuild(parse(raw), version)) this.storage!.removeItem(key);
-      }
+      if (map.placements.length === 0 && Object.keys(map.settings).length === 0) this.storage.removeItem(this.key);
+      else this.storage.setItem(this.key, JSON.stringify({ version: LAYOUT_VERSION, ...map }));
     } catch (error) {
       console.warn('[AxiomForge] could not stage a layout change; a reload before it is saved would lose it', error);
     }

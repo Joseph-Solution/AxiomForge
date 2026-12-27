@@ -326,16 +326,7 @@ export interface PlacementWrite {
    * none. Left out: no check. Anything else, or a member gone for good, throws StateChangedError.
    */
   expect?: ViewPlacement | null;
-  /**
-   * Left out: `placement` is written whole. Else only these parts of it are taken (and compared with
-   * `expect`), over a card that is on the board; the rest stays as stored. A card that isn't there
-   * throws StateChangedError: only a whole write puts one on. Ignored for a removal.
-   */
-  only?: readonly PlacementPart[];
 }
-
-/** What a placement holds: where (`x`, `y`), how large (`width`, `height`) and how it looks (`styleJson`). */
-export type PlacementPart = 'at' | 'size' | 'style';
 
 export interface UnlinkRoleOptions extends RoleCheck {
   /**
@@ -454,8 +445,6 @@ export interface DamagedEdit {
 /** What `init()` did that the user should know. */
 export interface InitReport {
   damagedEdits: DamagedEdit[];
-  /** How many staged changes to several cards no longer fit: none of their cards was written. */
-  droppedChanges: number;
 }
 
 export interface IGraphStore {

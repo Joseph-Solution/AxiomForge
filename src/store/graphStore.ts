@@ -238,7 +238,7 @@ export class GraphStore implements IGraphStore {
     return replayStagedTitle(this.replayHost(), id, title, stamp);
   }
 
-  private replayStagedLayout(): Promise<number> {
+  private replayStagedLayout(): Promise<void> {
     return replayStagedLayout(this.replayHost());
   }
 
@@ -258,8 +258,8 @@ export class GraphStore implements IGraphStore {
         tx.putMeta(ANNOTATION_KEY, ANNOTATION_VERSION);
       }, { deriveNames: false });
       const damagedEdits = await replayStagedEdits(this.replayHost());
-      const droppedChanges = await this.replayStagedLayout();
-      return { damagedEdits, droppedChanges };
+      await this.replayStagedLayout();
+      return { damagedEdits };
     })();
     return this.ready;
   }
@@ -729,8 +729,7 @@ export class GraphStore implements IGraphStore {
     const call: StagedPlacements = { id: newId(), stamp: this.nextStamp(), viewId, writes };
     this.stagedLayout.stagePlacements(call);
     try {
-      // Asked inside the write, which may run late: that is when a newer stamp can be in the database.
-      const before = await this.write((tx) => putPlacements(tx, viewId, writes, call.stamp, this.stagedLayout.newerThan(call.stamp, this.clock())));
+      const before = await this.write((tx) => putPlacements(tx, viewId, writes, call.stamp));
       this.stagedLayout.settlePlacements(call);
       return before;
     } catch (error) {

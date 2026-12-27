@@ -70,9 +70,8 @@ export function duringLayoutRecovery(store: IGraphStore, before: (write: 'placem
       run: async (attempt: Parameters<typeof run>[0]) => (await before('placements', ++placements), run(attempt)),
       setUiState: async (...args: Parameters<typeof setUiState>) => (await before('setting', ++settings), setUiState(...args)),
     });
-    const dropped = await replay();
+    await replay();
     Object.assign(backend, { run, setUiState });
-    return dropped;
   };
   Object.assign(store, { replayStagedLayout });
 }
@@ -85,16 +84,6 @@ export function duringTitleRecovery(store: IGraphStore, before: (n: number) => u
   const replay = self.replayStagedTitle.bind(store);
   let titles = 0;
   Object.assign(store, { replayStagedTitle: async (...args: unknown[]) => (await before(++titles), replay(...args)) });
-}
-
-/** The store's writes from now on wait until the returned function is called: they land late. */
-export function holdWrites(store: IGraphStore): () => void {
-  const { backend } = store as unknown as { backend: StorageBackend };
-  const run = backend.run.bind(backend);
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
-  Object.assign(backend, { run: async (attempt: Parameters<typeof run>[0]) => (await released, run(attempt)) });
-  return release;
 }
 
 /** The store's clock stands still, as it does for two windows within one millisecond. */

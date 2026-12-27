@@ -1,4 +1,4 @@
-import type { DamagedEdit, InitReport } from '../store/interface';
+import type { DamagedEdit } from '../store/interface';
 
 // A message for the user about something that is not a fault of the app (e.g. a linked block was
 // removed from its note). App shows it in the error toast like any error, but doesn't log it.
@@ -10,19 +10,7 @@ export class UserNotice extends Error {
   }
 }
 
-/** What to say when the app opens about what it couldn't save as it was left (InitReport); null for nothing. */
-export function startNotice({ damagedEdits, droppedChanges }: InitReport): UserNotice | null {
-  const several =
-    droppedChanges > 1
-      ? `${droppedChanges} changes to several cards on the board weren’t saved before the app closed. Some of those cards have changed or gone since, so none of those changes were made.`
-      : droppedChanges === 1
-        ? 'A change to several cards on the board wasn’t saved before the app closed. Some of those cards have changed or gone since, so none of that change was made.'
-        : null;
-  const messages = [damagedEditsNotice(damagedEdits)?.message, several].filter(Boolean);
-  return messages.length > 0 ? new UserNotice(messages.join(' ')) : null;
-}
-
-/** About edits that were left staged and damaged; null for none. */
+/** What to say at the start about edits that were left staged and damaged (InitReport); null for none. */
 export function damagedEditsNotice(edits: readonly DamagedEdit[]): UserNotice | null {
   if (edits.length === 0) return null;
   const [{ name }] = edits;

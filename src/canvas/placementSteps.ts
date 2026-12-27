@@ -9,8 +9,8 @@ import type { UndoStep } from '../ui/undoHistory';
 
 type Store = Pick<IGraphStore, 'setPlacements'>;
 
-/** What the whiteboard writes: each entity's new placement (or parts of it), or `null` to take it off the board. */
-export type PlacementChange = Pick<PlacementWrite, 'entityId' | 'placement' | 'only'>;
+/** What the whiteboard writes: each entity's new placement, or `null` to take it off the board. */
+export type PlacementChange = Pick<PlacementWrite, 'entityId' | 'placement'>;
 
 /**
  * `changes`, written by `written` (setPlacements, which gives back what each was before): undo
@@ -29,11 +29,11 @@ export function placementStep(
     ids: changes.map((c) => c.entityId),
     undo: async () => {
       const before = await written;
-      await store.setPlacements(viewId, changes.map((c, i) => ({ entityId: c.entityId, placement: before[i], expect: c.placement, only: c.only })));
+      await store.setPlacements(viewId, changes.map((c, i) => ({ entityId: c.entityId, placement: before[i], expect: c.placement })));
     },
     redo: async () => {
       const before = await written;
-      await store.setPlacements(viewId, changes.map((c, i) => ({ entityId: c.entityId, placement: c.placement, expect: before[i], only: c.only })));
+      await store.setPlacements(viewId, changes.map((c, i) => ({ entityId: c.entityId, placement: c.placement, expect: before[i] })));
     },
   };
 }
