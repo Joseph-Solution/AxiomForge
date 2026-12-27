@@ -409,16 +409,24 @@ async function zoomHeld({ page }: Target): Promise<void> {
       await eventually(() => holding(held, to), (now) => Math.abs(now.x - atPress.x) <= slack && Math.abs(now.y - atPress.y) <= slack, (now) => `${what}: the pointer holds it at ${JSON.stringify(now)}, not ${JSON.stringify(atPress)}`);
       shown = await boxOf(page, C);
     }
-    // (A drop puts the card on a whole number.)
-    shown = { ...shown, x: Math.round(shown.x), y: Math.round(shown.y) };
     await release(page, to);
     await sleep(SAVE_MS);
-    await isBox(page, C, shown, `the release after ${what}`);
-    await reloaded(page);
-    await isBox(page, C, shown, `${what}, after a reload`);
+    // A drop puts the card on a whole number: within half of one of what was shown (which a style gives in six digits).
+    const dropped = (now: number, was: number) => Math.abs(now - was) <= 0.51;
+    shown = await eventually(
+      () => boxOf(page, C),
+      (now) => dropped(now.x, shown.x) && dropped(now.y, shown.y) && now.w === shown.w && now.h === shown.h,
+      (now) => `${C} is ${JSON.stringify(now)} after the release after ${what}, not ${JSON.stringify(shown)}`,
+    );
+    // Read from the store again, with the history kept for the undo.
+    await showEditor(page);
+    await showWhiteboard(page);
+    await isBox(page, C, shown, `${what}, read again`);
     await page.click('.zoom-level');
     await bring(page, at(0, 0));
     await zoomTo(page, 0.69, at(0, 0));
+    await undo(page);
+    await isBox(page, C, before, `the undo after ${what}`);
   }
 }
 

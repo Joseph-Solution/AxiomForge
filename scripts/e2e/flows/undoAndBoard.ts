@@ -655,7 +655,7 @@ export const undoAndBoardFlows: Flow[] = [
       await scroll(-AWAY);
       await isBack(start);
 
-      // A drag goes on while the board scrolls under it, and lands by how far the pointer went.
+      // A drag goes on while the board scrolls under it: the card is under the pointer as at the press.
       const { grip } = await holdOf(page, ALPHA);
       await page.mouse('mouseMoved', grip, { button: 'none' });
       await page.mouse('mousePressed', grip);
@@ -666,11 +666,12 @@ export const undoAndBoardFlows: Flow[] = [
       await sleep(300);
       expect(await page.evaluate<boolean>(drawn), 'the dragged card stayed drawn out of view');
       await page.mouse('mouseMoved', { x: grip.x + 30, y: grip.y + 20 });
+      await isBack(start, 30, 20); // there with the pointer, the board still scrolled
       await page.mouse('mouseReleased', { x: grip.x + 30, y: grip.y + 20 });
       await sleep(SAVE_MS);
-      await scroll(-AWAY);
       await isBack(start, 30, 20);
       await page.press('z', CTRL);
+      await scroll(-AWAY);
       await isBack(start);
       await sleep(SAVE_MS);
       await showEditor(page);
