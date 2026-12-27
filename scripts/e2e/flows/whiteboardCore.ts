@@ -206,7 +206,9 @@ export const whiteboardCoreFlows: Flow[] = [
       const dragAlpha = async () => {
         await page.evaluate(`document.getElementById('root').addEventListener('dragover', (e) => (window.e2eTaken = e.defaultPrevented), { once: true })`);
         const middle = await page.center('.canvas-viewport');
-        await page.html5Drag(await rowCenter(page, 'E2E Alpha'), { x: middle.x + 60, y: middle.y + 40 });
+        // To the side the card isn't on: a Fit can leave it just where a fixed spot would drop it.
+        const side = place.x + place.w / 2 > middle.x ? -80 : 80;
+        await page.html5Drag(await rowCenter(page, 'E2E Alpha'), { x: middle.x + side, y: middle.y + 40 });
         return page.evaluate<boolean>('window.e2eTaken');
       };
       await whileLoading(mine, async () => {
