@@ -147,8 +147,8 @@ describe('the menus of the whiteboard', () => {
   test('a line, and the board itself', () => {
     expect(labels(lineMenu(false))).toEqual(['Show in the Inspector', 'Open']);
     expect(labels(lineMenu(true)).at(-1)).toBe('Show as a hub card');
-    expect(spaceMenu(true).map(({ label, disabled }) => [label, !!disabled])).toEqual([['Add the selected note here', false], ['Fit', false], ['Zoom to 100%', false]]);
-    expect(spaceMenu(false)[0].disabled).toBe(true);
+    expect(spaceMenu(true).map(({ label, disabled }) => [label, !!disabled])).toEqual([['New note here', false], ['Add the selected note here', false], ['Fit', false], ['Zoom to 100%', false]]);
+    expect(spaceMenu(false).map(({ disabled }) => !!disabled)).toEqual([false, true, false, false]); // a new note needs nothing selected
   });
 
   test('a card of the group: all of it off the board, or no group, and nothing for one card', () => {

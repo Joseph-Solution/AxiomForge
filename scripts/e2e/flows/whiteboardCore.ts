@@ -511,7 +511,7 @@ export async function failNextMove(page: Page, platform: Platform): Promise<void
  * slow disk. On the desktop the request waits. In a browser every store read is one transaction over all the
  * tables, so only the app's news that the board's read is done is held.
  */
-async function holdBoard(page: Page, platform: Platform): Promise<void> {
+export async function holdBoard(page: Page, platform: Platform): Promise<void> {
   if (platform === 'desktop') {
     await page.evaluate(`(() => {
       const send = window.fetch;

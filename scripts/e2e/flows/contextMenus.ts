@@ -552,7 +552,7 @@ export const contextMenusFlows: Flow[] = [
           }
           throw new Error('no bare board');
         })()`);
-      const SPACE = 'Add the selected note here|Fit|Zoom to 100%';
+      const SPACE = 'New note here|Add the selected note here|Fit|Zoom to 100%';
       await boardMenu(await bare(), SPACE, 'the board');
       expect(await page.evaluate<boolean>(`document.querySelector('${MENU} button').disabled`), 'a note already on the board can be added');
       const k = Number.parseInt(await zoom()) / 100;

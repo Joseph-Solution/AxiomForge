@@ -433,6 +433,40 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect(graphOf(await store.exportGraph())).toEqual(before);
       });
 
+      test('createNote puts the note’s card on a board in the same write, or makes nothing', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const changes: string[][] = [];
+        const stop = store.subscribe((ids) => changes.push([...ids]));
+        const heard = () => new Promise((resolve) => setTimeout(resolve, 10)); // announced after the commit
+        const placement = { viewId: view.id, x: -120, y: 48 };
+        await store.createNote({ id: 'carded', placement });
+        await heard();
+        stop();
+        expect(changes).toEqual([['carded']]); // one write, not a note and then a card
+        const card = { viewId: view.id, entityId: 'carded', x: -120, y: 48, width: null, height: null, styleJson: '{}' };
+        expect(await store.getPlacements(view.id)).toEqual([card]);
+
+        // Undo and redo of "New note": the card stays stored, and is drawn when its note is back.
+        const drawn = async () => (await store.getBoard(view.id)).entities.map((e) => e.id);
+        await store.deleteEntities(['carded'], { expect: 'active' });
+        expect(await drawn()).toEqual([]);
+        await store.restoreEntities(['carded'], { expect: 'deleted' });
+        expect(await drawn()).toEqual(['carded']);
+
+        const before = graphOf(await store.exportGraph());
+        await expect(store.createNote({ id: 'refused', placement: { ...placement, viewId: 'missing' } })).rejects.toBeInstanceOf(StateChangedError);
+        for (const place of [{ x: NaN }, { y: Infinity }, { x: -Infinity }]) {
+          await expect(store.createNote({ id: 'refused', placement: { ...placement, ...place } })).rejects.toThrow('finite');
+        }
+        await expect(store.createNote({ id: 'carded', placement: { ...placement, x: 9 } })).rejects.toBeInstanceOf(StateChangedError);
+        const mend = failWrite(store, 1);
+        await expect(store.createNote({ id: 'refused', placement })).rejects.toThrow('the disk is full');
+        mend();
+        expect(graphOf(await store.exportGraph())).toEqual(before);
+        expect(await store.getPlacements(view.id)).toEqual([card]);
+      });
+
       test('the app’s store has no call that writes a whole entity (decision #120)', () => {
         const exposed: 'upsertEntity' extends keyof IGraphStore ? true : false = false; // checked by typecheck
         expect(exposed).toBe(false);
