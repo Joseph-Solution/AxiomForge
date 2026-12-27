@@ -15,15 +15,16 @@ import { UserNotice } from '../ui/notice';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
 import { BoardLayer, type BoardActions } from './BoardLayer';
-import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes, ringAround, withHidden, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
+import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes, ringAround, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, shownPlaces, type Dragged, type Pending } from './pending';
-import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
+import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
-import { NO_GROUP, groupOnBoard, outlinedIds, toggled, type Selection } from './selection';
+import { removeChanges } from './groupChanges';
+import { NO_GROUP, groupOnBoard, outlinedIds, sameIds, toggled, type Group, type Selection } from './selection';
 import { ToolSwitch } from './ToolSwitch';
 import { useBoardViewport } from './useBoardViewport';
 import { useBoardTool, useBoxSelect } from './useBoxSelect';
@@ -65,7 +66,11 @@ interface BoardMenu {
   opening: MenuOpening;
   /** A pan or a zoom since would leave it pointing at the wrong place: it closes. */
   viewport: Viewport;
+  /** The group, when the menu is for it: a change of the group closes the menu. */
+  group: Group | null;
 }
+
+const removes = (key: string) => key === 'Delete' || key === 'Backspace';
 
 const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
 
@@ -189,47 +194,41 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     onClick: (id, toggles) => (toggles ? toggle(id) : onSelect(id)),
   });
 
-  // Bubbling: an Escape that calls a drag off or closes a menu never gets here.
-  useEffect(() => {
-    const onEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (!(event.target as Element).closest?.('input, textarea, [contenteditable="true"]')) endGroup();
-    };
-    window.addEventListener('keydown', onEscape);
-    return () => window.removeEventListener('keydown', onEscape);
-  }, [endGroup]);
-
   /**
-   * × / Delete: take a card or hub off the board (the entity itself is kept), with Undo. Undo puts
-   * back the placement as the store had it (pinned, or none for an automatic hub), even if a
+   * ×, Delete and the menu: take cards and hubs off the board (the entities are kept) in one write and one undo step,
+   * with Undo. Undo puts back the placements as the store had them (pinned, or none for an automatic hub), even if a
    * just-finished move hasn't reloaded yet.
    */
-  const removeFromBoard = async (node: BoardNode) => {
+  const removeFromBoard = (nodes: readonly BoardNode[]) => {
     if (!viewId) return;
-    const loaded = data?.placements.find((p) => p.entityId === node.id);
-    try {
-      if (node.hideOnRemove) {
-        // An N-ary relation would come straight back as an automatic hub: hide it on this board.
-        const placement: ViewPlacement = {
-          viewId,
-          entityId: node.id,
-          x: Math.round(node.x),
-          y: Math.round(node.y),
-          width: loaded?.width,
-          height: loaded?.height,
-          styleJson: withHidden(loaded?.styleJson, true),
-        };
-        const text = { label: `Hid “${node.label}” on the board`, what: `hiding “${node.label}”` };
-        await place([putting(placement, ['style'])], text, { toast: true });
-      } else {
-        if (!loaded) return;
-        const text = { label: `Removed “${node.label}” from the board`, what: `the removal of “${node.label}” from the board` };
-        await place([{ entityId: node.id, placement: null }], text, { toast: true });
-      }
-    } catch (e) {
-      onError(e);
-    }
+    const changes = removeChanges(viewId, nodes, data?.placements ?? []);
+    if (changes.length === 0) return;
+    const one = nodes.length === 1 ? nodes[0] : null;
+    const name = one ? `“${one.label}”` : `${changes.length} cards`;
+    const text = one?.hideOnRemove
+      ? { label: `Hid ${name} on the board`, what: `hiding ${name}` }
+      : { label: `Removed ${name} from the board`, what: `the removal of ${name} from the board` };
+    place(changes, text, { toast: true }).catch(onError);
   };
+  /** Delete for the group: nothing on a held key's repeat, nor while a card is dragged or a box is drawn. */
+  const removeGroup = (repeat: boolean) => {
+    if (!repeat && !drag.current && !box.current) removeFromBoard([...members].flatMap((id) => nodesById.get(id) ?? []));
+  };
+
+  // Bubbling: an Escape that calls a drag off or closes a menu never gets here.
+  const deleteGroup = useLatest(removeGroup);
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as Element;
+      if (event.key === 'Escape') {
+        if (!target.closest?.('input, textarea, [contenteditable="true"]')) endGroup();
+        // On the board itself or on nothing. A focused card has its own keys (onNodeKey).
+      } else if (removes(event.key) && (target === document.body || target === viewportRef.current)) deleteGroup.current(event.repeat);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [endGroup, deleteGroup]);
 
   const onNodeKey = (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => {
     if (event.target !== event.currentTarget) return;
@@ -237,7 +236,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     else if (event.key === ' ') {
       event.preventDefault();
       if (!event.repeat) toggle(node.id);
-    } else if ((event.key === 'Delete' || event.key === 'Backspace') && (node.placed || node.hideOnRemove)) void removeFromBoard(node);
+    } else if (removes(event.key)) {
+      if (members.has(node.id)) removeGroup(event.repeat);
+      else removeFromBoard([node]);
+    }
   };
 
   /** `+N hidden`: drop the hub's off-board members on a ring around it. */
@@ -356,7 +358,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   }, [show, loaded, showEntity]);
 
   // ------------------------------------------------------------ right-click menus
-  const subject = menu && board && menu.viewport === viewport ? boardMenuSubject(menu.id, board) : null;
+  const current = menu && menu.viewport === viewport && (!menu.group || sameIds(menu.group, members));
+  const subject = current && board ? boardMenuSubject(menu.id, board) : null;
   if (menu && !subject) setMenu(null); // closed for good: it must not open again if an undo brings the card back
   const closeMenu = useCallback(() => setMenu(null), []);
   const nearMenu = useCallback(() => viewportRef.current, []);
@@ -366,13 +369,13 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (drag.current || box.current?.moved || event.buttons & ~2) return;
     const at = toWorld(event.clientX, event.clientY);
     const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn ? pieceAt(drawn, at) : null);
-    setMenu({ id, at, opening: openingOf(event), viewport });
+    setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
     if (action === 'open') onOpen(node.id);
     else if (action === 'inspect') onSelect(node.id);
     else if (action === 'show-hidden') showHidden(node);
-    else if (action === 'remove') void removeFromBoard(node);
+    else if (action === 'remove') removeFromBoard([node]);
     else onDelete({ id: node.id, name: node.label });
   };
   const onLineAction = (line: BoardEdge | BoardLoop, action: LineAction) => {
@@ -394,7 +397,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     nodeMove: onNodeMove,
     nodeUp: onNodeUp,
     nodeKey: onNodeKey,
-    remove: (node) => void removeFromBoard(node),
+    remove: (node) => removeFromBoard([node]),
     showHidden,
     expand,
   });
@@ -478,7 +481,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         )}
       </div>
 
-      {menu && subject?.kind === 'node' && (
+      {menu?.group && subject?.kind === 'node' && (
+        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${members.size} cards`} items={groupMenu(members.size)} onPick={(action) => (action === 'remove' ? removeGroup(false) : endGroup())} />
+      )}
+      {menu && !menu.group && subject?.kind === 'node' && (
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.node.label}`} items={nodeMenu(subject.node)} onPick={(action) => onNodeAction(subject.node, action)} />
       )}
       {menu && subject?.kind === 'edge' && (

@@ -8,6 +8,7 @@ import { desktopShellFlows } from './flows/desktopShell';
 import { durabilityAndEditorFlows } from './flows/durabilityAndEditor';
 import { editorCoreFlows } from './flows/editorCore';
 import { boardGroupFlows } from './flows/boardGroup';
+import { boardRemoveFlows } from './flows/boardRemove';
 import { boardSelectFlows } from './flows/boardSelect';
 import { dragCancelFlows } from './flows/dragCancel';
 import { farBoardFlows } from './flows/farBoard';
@@ -39,6 +40,7 @@ export const flows: Flow[] = [
   ...dragCancelFlows,
   ...boardSelectFlows,
   ...boardGroupFlows,
+  ...boardRemoveFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,

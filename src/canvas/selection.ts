@@ -16,6 +16,8 @@ export const NO_GROUP: Group = new Set();
 export const togglesGroup = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, openKey = OPEN_KEY): boolean =>
   event.shiftKey || (openKey === '⌘' ? event.metaKey : event.ctrlKey);
 
+export const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
+
 /** The group cut down to what is on the board now. One that left it is still kept, and an Undo brings it back. */
 export function groupOnBoard(group: Group, nodes: { has: (id: string) => boolean }): Group {
   const there = [...group].filter((id) => nodes.has(id));

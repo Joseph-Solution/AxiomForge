@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { useLatest } from '../ui/useLatest';
 import type { Viewport } from '../ui/viewState';
 import type { BoardNode, Point } from './board';
-import { NO_GROUP, boxed, outlinedIds, selectsAll, togglesGroup, touched, type Group, type Selection } from './selection';
+import { NO_GROUP, boxed, outlinedIds, sameIds, selectsAll, togglesGroup, touched, type Group, type Selection } from './selection';
 import { ON_A_PIECE, type useBoardViewport } from './useBoardViewport';
 
 export type BoardTool = 'move' | 'select';
@@ -37,7 +37,6 @@ const movedTo = (box: Box, event: PointerEvent): Box => {
 };
 /** The corner at the pointer, on the board as it is seen now. */
 const cornerOf = ({ at }: Box, { x, y, k }: Viewport): Point => ({ x: (at.x - x) / k, y: (at.y - y) / k });
-const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
 
 interface BoxSelectProps extends Pick<ReturnType<typeof useBoardViewport>, 'viewport' | 'size' | 'toWorld' | 'panHandlers' | 'panning'> {
   tool: BoardTool;

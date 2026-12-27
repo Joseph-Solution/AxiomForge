@@ -12,7 +12,7 @@ type Point = { x: number; y: number };
 type Places = Record<string, Point>;
 
 /** Where cards are in the board's own coordinates, which a pan doesn't change. */
-const placesOf = (page: Page, names: string[]) =>
+export const placesOf = (page: Page, names: string[]) =>
   page.evaluate<Places>(`Object.fromEntries(${JSON.stringify(names)}.map((name) => {
     const e = document.querySelector('.board-node[aria-label="' + name + '"]');
     return [name, e ? { x: parseFloat(e.style.left), y: parseFloat(e.style.top) } : null];
@@ -23,7 +23,7 @@ const CARDS = [A, B, C];
 const shifts = (from: Places, to: Places) => Object.keys(from).map((name) => !to[name] ? `${name} gone` : `${Math.round(to[name].x - from[name].x)},${Math.round(to[name].y - from[name].y)}`);
 
 /** Each of `moved` has gone by the same amount from `from`, and the rest of the three cards stayed. */
-async function movedTogether(page: Page, from: Places, moved: string[], what: string): Promise<Places> {
+export async function movedTogether(page: Page, from: Places, moved: string[], what: string): Promise<Places> {
   return eventually(
     () => placesOf(page, Object.keys(from)),
     (now) => {
@@ -35,11 +35,11 @@ async function movedTogether(page: Page, from: Places, moved: string[], what: st
     (now) => `${what}: not ${moved.join(' and ')} moved alike: ${shifts(from, now).join(' | ')}`,
   );
 }
-const allAt = (page: Page, places: Places, what: string) =>
+export const allAt = (page: Page, places: Places, what: string) =>
   eventually(() => placesOf(page, Object.keys(places)), (now) => shifts(places, now).every((s) => s === '0,0'), (now) => `${what}: cards are off by ${shifts(places, now).join(' | ')}`);
 
 /** The middle of a card's title line, which must be what is there. */
-async function gripOn(page: Page, name: string): Promise<Point> {
+export async function gripOn(page: Page, name: string): Promise<Point> {
   const at = await page.evaluate<Point>(`(() => { const r = document.querySelector('${node(name)}').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 12 }; })()`);
   const hit = await page.evaluate<string | null>(`document.elementFromPoint(${at.x}, ${at.y})?.closest('.board-node')?.getAttribute('aria-label') ?? null`);
   expect(hit === name, `a press for ${name} would land on ${hit ?? 'something else'}`);
@@ -47,7 +47,7 @@ async function gripOn(page: Page, name: string): Promise<Point> {
 }
 
 /** Presses on a card and takes it `by` away, the button still down. */
-async function take(page: Page, name: string, by: Point): Promise<Point> {
+export async function take(page: Page, name: string, by: Point): Promise<Point> {
   const from = await gripOn(page, name);
   await page.mouse('mouseMoved', from, { button: 'none' });
   await page.mouse('mousePressed', from, { buttons: 1 });
@@ -55,12 +55,12 @@ async function take(page: Page, name: string, by: Point): Promise<Point> {
   await page.mouse('mouseMoved', to, { buttons: 1 });
   return to;
 }
-const drag = async (page: Page, name: string, by: Point) => release(page, await take(page, name, by));
+export const drag = async (page: Page, name: string, by: Point) => release(page, await take(page, name, by));
 
-const toast = (page: Page, text: string) =>
+export const toast = (page: Page, text: string) =>
   page.waitFor(`[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes(${JSON.stringify(text)}))`, `the message “${text}”`);
-const undo = (page: Page) => page.press('z', CTRL);
-const redo = (page: Page) => page.press('z', CTRL | SHIFT);
+export const undo = (page: Page) => page.press('z', CTRL);
+export const redo = (page: Page) => page.press('z', CTRL | SHIFT);
 /** What the store has: what the board shows after a reload. */
 async function reloaded(page: Page): Promise<void> {
   await reload(page);

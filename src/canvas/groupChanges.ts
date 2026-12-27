@@ -2,7 +2,7 @@
 // in the number of cards.
 
 import type { ViewPlacement } from '../core/types';
-import type { BoardNode, Point } from './board';
+import { withHidden, type BoardNode, type Point } from './board';
 import type { PlacementChange } from './placementSteps';
 
 export type Places = ReadonlyMap<string, Point>;
@@ -29,5 +29,23 @@ export function moveChanges(
     const placement: ViewPlacement = { viewId, entityId: id, x, y, width: before?.width, height: before?.height, styleJson: before?.styleJson ?? '{}' };
     // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
     return { entityId: id, placement, only: ['at'], adds: hideOnRemove };
+  });
+}
+
+/**
+ * The write that takes cards off the board: what each one's own × does. An N-ary hub, which would come straight back,
+ * is hidden; another card loses its placement, and with none stored it has nothing to lose and is left out.
+ */
+export function removeChanges(
+  viewId: string,
+  nodes: readonly Pick<BoardNode, 'id' | 'x' | 'y' | 'hideOnRemove'>[],
+  placements: readonly ViewPlacement[],
+): PlacementChange[] {
+  const stored = new Map(placements.map((p) => [p.entityId, p]));
+  return nodes.flatMap(({ id, x, y, hideOnRemove }): PlacementChange[] => {
+    const before = stored.get(id);
+    if (!hideOnRemove) return before ? [{ entityId: id, placement: null }] : [];
+    const placement: ViewPlacement = { viewId, entityId: id, x: Math.round(x), y: Math.round(y), width: before?.width, height: before?.height, styleJson: withHidden(before?.styleJson, true) };
+    return [{ entityId: id, placement, only: ['style'], adds: true }];
   });
 }
