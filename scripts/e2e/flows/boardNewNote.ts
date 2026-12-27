@@ -229,6 +229,7 @@ async function selections(target: Target): Promise<void> {
     await newHere(page, await bare(page, 0.5, 0.85));
     await page.type(later);
     await click(page, one);
+    await eventually(() => page.count(FIELD), (n) => n === 0, () => 'a click on a card left the field');
     await letGo();
   });
   await cardIs(page, later, 'a card clicked meanwhile');
