@@ -5332,6 +5332,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         void next.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }]);
         const again = await start();
         expect(again.xs).toEqual([7, 100]);
+        expect(again.left[0]).toBe(newer); // settling its own call, under the other key, didn't remove it
         again.next.close();
       });
     });

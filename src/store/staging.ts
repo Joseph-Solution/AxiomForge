@@ -264,7 +264,8 @@ function toLayoutMap(parsed: unknown): LayoutMap {
     if (!isObject(call) || typeof call.id !== 'string' || typeof call.viewId !== 'string' || !Array.isArray(call.writes)) continue;
     const { id, viewId, writes } = call;
     const stamp = [call.stamp, call.at].find(isStamp) ?? UNKNOWN_STAMP;
-    if (writes.every((write) => isPlacementWrite(write, viewId))) map.placements.push({ id, stamp, viewId, writes });
+    // A card named twice is refused when written (setPlacements), so such a call is not one.
+    if (writes.every((write) => isPlacementWrite(write, viewId)) && new Set(writes.map((w) => w.entityId)).size === writes.length) map.placements.push({ id, stamp, viewId, writes });
   }
   for (const [key, setting] of Object.entries(parsed.settings ?? {})) {
     if (!isObject(setting)) continue;
@@ -407,7 +408,9 @@ export class StagedLayout {
   }
 
   private keepPlacements(keep: (call: StagedPlacements) => boolean): void {
-    for (const key of [this.key, this.callsKey]) this.update(key, (map) => void (map.placements = map.placements.filter(keep)));
+    for (const key of [this.key, this.callsKey]) {
+      if (!this.read(key).placements.every(keep)) this.update(key, (map) => void (map.placements = map.placements.filter(keep)));
+    }
   }
 
   private read(key: string): LayoutMap {
@@ -423,8 +426,9 @@ export class StagedLayout {
     const map = this.read(key);
     change(map);
     try {
-      if (map.placements.length === 0 && Object.keys(map.settings).length === 0) this.storage.removeItem(key);
-      else this.storage.setItem(key, JSON.stringify({ version: LAYOUT_VERSION, ...map }));
+      if (map.placements.length > 0 || Object.keys(map.settings).length > 0) this.storage.setItem(key, JSON.stringify({ version: LAYOUT_VERSION, ...map }));
+      // What a newer build wrote reads as empty here: it is not this one's to remove.
+      else if (!isFromNewerBuild(parse(this.storage.getItem(key)))) this.storage.removeItem(key);
     } catch (error) {
       console.warn('[AxiomForge] could not stage a layout change; a reload before it is saved would lose it', error);
     }

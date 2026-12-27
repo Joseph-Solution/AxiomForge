@@ -167,17 +167,19 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
   /**
    * Adds a card the board doesn't show, only if the store has what the board believes (its hidden placement, or
-   * none): the board may be behind, after an Undo not read yet. A card there after all is what was asked for:
-   * no error, and its stored placements are returned.
+   * none): the board may be behind, after an Undo not read yet. Refused, it reads what is stored: a card there
+   * after all is what was asked for (its stored placements are returned), else it tries once more with that.
    */
   const add = async (change: PlacementChange, text: { label: string; what: string }, options?: { toast: boolean }) => {
     const { entityId } = change;
+    const attempt = (believed: readonly ViewPlacement[]) => place([{ ...change, expect: believed.find((p) => p.entityId === entityId) ?? null }], text, options);
     try {
-      await place([{ ...change, expect: data?.placements.find((p) => p.entityId === entityId) ?? null }], text, options);
+      await attempt(data?.placements ?? []);
     } catch (error) {
-      const stored = error instanceof StateChangedError ? await graphStore.getPlacements(viewId!) : [];
-      if (!stored.some((p) => p.entityId === entityId && !isHiddenPlacement(p))) throw error;
-      return stored;
+      if (!(error instanceof StateChangedError)) throw error;
+      const stored = await graphStore.getPlacements(viewId!);
+      if (stored.some((p) => p.entityId === entityId && !isHiddenPlacement(p))) return stored;
+      await attempt(stored);
     }
   };
 

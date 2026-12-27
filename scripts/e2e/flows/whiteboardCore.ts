@@ -1,6 +1,6 @@
 // Whiteboard placement, dragging, pan/zoom, edges, and double-click navigation (F16–F20).
 
-import { CTRL, sleep, type Page } from '../cdp';
+import { CTRL, SHIFT, sleep, type Page } from '../cdp';
 import type { Platform } from '../targets';
 import {
   BOTH,
@@ -324,7 +324,7 @@ export const whiteboardCoreFlows: Flow[] = [
       try {
         await page.evaluate('document.activeElement?.blur()');
         await page.press('z', CTRL);
-        await sleep(SAVE_MS);
+        await page.waitFor(`document.querySelector('.toast')?.textContent.includes('Undone: Added “F92 Drop”')`, 'the Undo landed');
         expect((await placeOf('F92 Drop')) === first, 'the read after Undo was not held back');
         await dropOnBoard(page, 'F92 Drop', { x: 200, y: 120 });
         await sleep(SAVE_MS);
@@ -333,7 +333,17 @@ export const whiteboardCoreFlows: Flow[] = [
       }
       await sleep(SAVE_MS);
       const dropped = await placeOf('F92 Drop');
-      expect(dropped !== '' && dropped !== first, `the card is at "${dropped}", not where it was dropped`);
+      // Its middle (of a card's 200 × 76, at the board's zoom) is at the point it was let go, as dropOnBoard picks it.
+      const off = await page.evaluate<number>(`(() => {
+        const v = document.querySelector('.canvas-viewport').getBoundingClientRect();
+        const card = document.querySelector('.board-node[aria-label="F92 Drop"]');
+        const r = card.getBoundingClientRect();
+        const k = r.width / card.offsetWidth;
+        const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
+        return Math.hypot(r.left + 100 * k - clamp(v.left + v.width / 2 + 200, v.left + 80, v.right - 80),
+          r.top + 38 * k - clamp(v.top + v.height / 2 + 120, v.top + 80, v.bottom - 80));
+      })()`);
+      expect(off < 3 && dropped !== first, `the card is at "${dropped}", ${off} px from where it was dropped`);
       expect(!(await page.count('.toast-error')), 'the drop showed an error');
       await reload(page);
       await showWhiteboard(page);
@@ -369,6 +379,52 @@ export const whiteboardCoreFlows: Flow[] = [
         await page.mouse('mouseMoved', to, { buttons: 1 });
         await page.mouse('mouseReleased', to);
       };
+      // Still automatic. Hidden, then Show after an Undo the board hasn't read: it still draws no hub, and the
+      // store no longer has the hidden placement.
+      const landed = (what: string) => page.waitFor(`document.querySelector('.toast')?.textContent.includes('${what}:')`, `the ${what} landed`);
+      const key = async (k: string, modifiers: number) => {
+        await page.evaluate('document.activeElement?.blur()');
+        await page.press(k, modifiers);
+      };
+      await page.evaluate(`document.querySelector(${JSON.stringify(`${hub} [aria-label^="Hide "]`)}).click()`);
+      await page.waitFor(`!document.querySelector(${JSON.stringify(hub)})`, 'the automatic hub hidden');
+      await holdBoard(page, platform);
+      try {
+        await clickUndo(page);
+        await landed('Undone');
+        await rightClickAt(page, await rowCenter(page, name));
+        await pickItem(page, 'Show on the whiteboard');
+        await sleep(SAVE_MS);
+      } finally {
+        await page.evaluate('window.e2eRelease()');
+      }
+      await page.waitFor(`!!document.querySelector(${JSON.stringify(hub)})`, 'the hub shown');
+      expect(!(await page.count('.toast-error')), 'Show after an unread Undo showed an error');
+      await key('z', CTRL); // the showing: automatic again
+      await sleep(SAVE_MS);
+
+      // "+N hidden" on a hub that was placed meanwhile (a Redo the board hasn't read) leaves it where it was put.
+      const automatic = await placeOf(name);
+      await dragHub(40, 30);
+      await sleep(SAVE_MS);
+      const put = await placeOf(name);
+      await key('z', CTRL);
+      await eventually(() => placeOf(name), (now) => now === automatic, (now) => `the move was not undone: "${now}"`);
+      await holdBoard(page, platform);
+      try {
+        await key('z', CTRL | SHIFT);
+        await landed('Redone');
+        await page.evaluate(`document.querySelector(${JSON.stringify(`${hub} .hidden-badge`)}).click()`);
+        await sleep(SAVE_MS);
+      } finally {
+        await page.evaluate('window.e2eRelease()');
+      }
+      await eventually(() => placeOf(name), (now) => now === put, (now) => `after +N hidden the hub is at "${now}", not at "${put}"`);
+      for (let i = 0; i < 2; i++) {
+        await key('z', CTRL); // the members, then the move
+        await sleep(SAVE_MS);
+      }
+
       await dragHub(40, 30); // pinned: from here on it has a stored place
       await sleep(SAVE_MS);
       const stored = await placeOf(name);

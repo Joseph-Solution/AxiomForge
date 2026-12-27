@@ -180,9 +180,9 @@ describe('staged layout', () => {
     const good = [
       call(),
       call({ writes: [] }),
-      call({ writes: [{ entityId: 'A', placement: null, expect: p }, { ...write, expect: null }] }),
+      call({ writes: [{ entityId: 'A', placement: null, expect: p }, { entityId: 'B', placement: { ...p, entityId: 'B' }, expect: null }] }),
       call({ writes: [{ entityId: 'A', placement: { viewId: 'V', entityId: 'A', x: 1, y: 2, styleJson: '{}' } }] }), // sizes are optional
-      call({ writes: [{ ...write, only: ['at', 'size', 'style'], adds: true }, { ...write, only: [] }] }),
+      call({ writes: [{ ...write, only: ['at', 'size', 'style'], adds: true }, { entityId: 'B', placement: null, only: [] }] }),
     ];
     for (const one of good) expect(read(one)).toEqual([one]);
     const placed = (changed: object) => call({ writes: [{ entityId: 'A', placement: { ...p, ...changed } }] });
@@ -195,6 +195,22 @@ describe('staged layout', () => {
     for (const one of bad) expect(read(one)).toEqual([]);
     // Its own stamp goes before the time an older build kept, and before none at all.
     expect([call({ at: 3 }), call({ stamp: undefined, at: 3 }), call({ stamp: 'x' }), call({ stamp: -1 }), call({ stamp: 2 ** 60 })].map((one) => read(one)[0].stamp)).toEqual([5, 3, 1, 1, 1]);
+  });
+
+  test('a call that names one card twice is not read', () => {
+    const storage = memoryKeyValue();
+    const layout = new StagedLayout(storage, 'k');
+    const write = { entityId: 'A', placement: null };
+    layout.stagePlacements({ id: 'twice', stamp: 5, viewId: 'V', writes: [write, write] });
+    expect(layout.placements()).toEqual([]);
+  });
+
+  test('settling never removes what a newer build wrote under the same key', () => {
+    const storage = memoryKeyValue();
+    const newer = JSON.stringify({ version: 99, placements: [], settings: {} });
+    storage.setItem('k', newer);
+    new StagedLayout(storage, 'k').settleSetting('s', { stamp: 5, text: '1' });
+    expect(storage.getItem('k')).toBe(newer);
   });
 
   test('what is staged says in which form it is', () => {
