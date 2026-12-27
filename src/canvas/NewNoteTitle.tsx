@@ -85,8 +85,7 @@ function NewNoteTitle({ note, node, stored, viewport, size, board, onDone }: New
   }, [open, stored, gone, held, onDone]);
 
   const onBlur = () => {
-    if (hasFocus()) return; // the window was left: the field stands
-    // A title that can't be saved keeps its field.
+    // A title that can't be saved keeps its field. The window left: the field has the focus still, and stands.
     held.flush().then(
       () => hasFocus() || shut(),
       () => {},

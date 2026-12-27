@@ -336,6 +336,19 @@ async function leaving(target: Target): Promise<void> {
   await cardIs(page, removed, 'put back');
   await noField(page, 'the card back: no field');
 
+  // Its note to the Trash while the field is open, the focus still in it.
+  const trashed = 'F100 trashed';
+  await newCard(page, await bare(page, 0.5, 0.5));
+  await page.type(trashed);
+  await cardIs(page, trashed, 'typed');
+  await page.evaluate(`document.querySelector('[aria-label="Delete ${trashed}"]').click()`);
+  await noCard(page, trashed, 'in the Trash');
+  await noField(page, 'its note in the Trash');
+  expect(await onBoard(page), 'the focus after its note went to the Trash');
+  await undo(page);
+  await cardIs(page, trashed, 'out of the Trash');
+  await noField(page, 'the note back: no field');
+
   // To the Inspector, which saves first; then the view left while the write is held.
   const inspector = 'F100 inspector';
   await newCard(page, await bare(page, 0.85, 0.5));
@@ -419,17 +432,22 @@ async function painted({ page }: Target): Promise<void> {
   await newHere(page, { x: card.x - 60, y: card.y });
   await page.type('F100 painted');
   await eventually(() => page.count(node('F100 painted')), (n) => n <= 1, (n) => `${n} cards on the painted board`);
-  const place = () => middleOf(page, ONE.at);
-  const [before, box] = [await place(), await rectOf(page, '.new-note')];
+  const box = await rectOf(page, '.new-note');
   expect(card.x > box.x && card.x < box.x + box.w - 4 && card.y > box.y && card.y < box.y + box.h, `the field is not over the painted card: ${JSON.stringify({ box, card })}`);
-  const from = { x: card.x + 4, y: box.y + box.h - 4 };
+  // On the field, over the middle of the painted card.
+  const from = { x: card.x + 4, y: card.y };
+  const onTop = await page.evaluate<boolean>(`!!document.elementFromPoint(${from.x}, ${from.y})?.closest('.new-note')`);
+  expect(onTop, 'a press on the field would land on something else');
+  const top = () => page.evaluate<string>(`document.querySelector(${JSON.stringify(node(ONE.name))})?.style.top ?? 'not there'`);
   await page.mouse('mouseMoved', from, { button: 'none' });
+  await eventually(top, (now) => now === `${ONE.at.y}px`, (now) => `the card under the field: ${now}`);
   await page.mouse('mousePressed', from, { buttons: 1 });
   await page.mouse('mouseMoved', { x: from.x, y: from.y + 60 }, { buttons: 1 });
   await release(page, { x: from.x, y: from.y + 60 });
   await sleep(SAVE_MS);
-  const after = await place();
-  expect((await inField(page)) && Math.abs(after.x - before.x) < 1 && Math.abs(after.y - before.y) < 1 && (await page.count(node(ONE.name))) === 0, 'a press in the field took the painted card under it');
+  await page.mouse('mouseMoved', from, { button: 'none' });
+  await sleep(200);
+  expect((await inField(page)) && (await top()) === `${ONE.at.y}px`, `a press in the field took the painted card under it: ${await top()}`);
   await page.press('Escape');
   await undo(page);
   await noField(page, 'painted');
