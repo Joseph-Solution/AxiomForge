@@ -735,15 +735,16 @@ export const undoAndBoardFlows: Flow[] = [
       await letGo();
       await page.waitFor(listHas(B), 'B back');
       await listIs([B, C], [A], 'after two clicks on Undo');
-      // And its Redo, then.
+      // And its Redo, then, with two deletes to redo: A’s only, not B’s as well.
+      await undo();
+      await page.waitFor(listHas(A), 'A back');
+      await page.waitFor(`document.querySelector('.toast:not(.toast-error)')?.textContent.includes(${JSON.stringify(A)})`, 'the toast for A');
       letGo = await holdWrites(page, platform);
       await page.click('.toast button', 'Redo');
       await page.click('.toast button', 'Redo');
       await letGo();
-      await page.waitFor(listLacks(B), 'B deleted again');
-      await listIs([C], [A, B], 'after two clicks on Redo');
-      await undo();
-      await page.waitFor(listHas(B), 'B back');
+      await page.waitFor(listLacks(A), 'A deleted again');
+      await listIs([B, C], [A], 'after two clicks on Redo');
 
       // In a note: Ctrl+Z pressed while a move is being written, which fails, undoes nothing typed before.
       await newNote(page, DEST, 'target');

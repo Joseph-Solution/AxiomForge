@@ -112,13 +112,14 @@ export function useGraphUndo(options: GraphUndoOptions) {
       else editor.run(command);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      // Before anything else: a hold's first press may go elsewhere (the input method, a field, a menu).
+      const pressed = history.press(event.repeat);
       const element = event.target instanceof HTMLElement ? event.target : null;
       const editor = event.isComposing ? null : editorOfKey(element);
       const noteCommand = editor && undoCommand(pick(event));
       if (editor && noteCommand) {
         // The editor's own, unless a move is the newest change here (docs/architecture/undo.md#moved-blocks).
         const next = noteCommand === 'undo' ? history.nextUndo() : history.nextRedo();
-        const pressed = history.press(event.repeat);
         if (!history.surprisedSince(pressed) && !inOrder.busy && !editor.heldFocus && !editor.isNext(next, noteCommand)) return;
         event.preventDefault();
         event.stopPropagation();
@@ -134,7 +135,7 @@ export function useGraphUndo(options: GraphUndoOptions) {
       const command = graphUndoKey({ ...pick(event), target });
       if (!command) return;
       event.preventDefault();
-      stepInOrder(command, undefined, history.press(event.repeat));
+      stepInOrder(command, undefined, pressed);
     };
     // Before the editor's own keys, which would undo typing while a move is newer.
     window.addEventListener('keydown', onKeyDown, true);

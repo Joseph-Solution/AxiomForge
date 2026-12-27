@@ -150,9 +150,32 @@ describe('UndoHistory', () => {
     const redone = [history.redo(), history.redo(), history.redo()];
     expect((await Promise.all(redone)).map((o) => o.kind)).toEqual(['done', 'failed', 'empty']);
     expect(log).toEqual(['undo b', 'undo a', 'redo a']);
-    const waiting = history.redo();
-    history.record(step('c'));
-    expect((await waiting).kind).toBe('empty');
+  });
+
+  test('a redo waiting behind an undo when a new step is recorded: neither is taken', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    const write = deferred();
+    history.record(step('a'), write.promise);
+    const all = [history.undo(), history.redo()];
+    history.record(step('b'));
+    write.resolve();
+    expect((await Promise.all(all)).map((o) => o.kind)).toEqual(['empty', 'empty']);
+    expect(log).toEqual([]);
+  });
+
+  test('a write that failed is never undone, also when the history never heard of the failure', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory({
+      onChange: () => {
+        throw new Error('broken listener'); // record() ends before it listens to the write
+      },
+    });
+    const write = deferred();
+    expect(() => history.record(step('a'), write.promise)).toThrow('broken listener');
+    write.reject(new Error('disk full'));
+    expect((await history.undo()).kind).toBe('empty');
+    expect(log).toEqual([]);
   });
 
   test('an undo that fails or is refused drops what was asked behind it', async () => {
@@ -176,8 +199,10 @@ describe('UndoHistory', () => {
     const pressed = history.press();
     await Promise.all([history.undo(pressed, b), history.undo(pressed, b)]);
     expect(log).toEqual(['undo b']);
-    await Promise.all([history.redo(pressed, b), history.redo(pressed, b)]);
-    expect(log).toEqual(['undo b', 'redo b']);
+    await history.undo(); // two can be redone now, a first
+    const a = history.nextRedo()!;
+    await Promise.all([history.redo(pressed, a), history.redo(pressed, a)]);
+    expect(log).toEqual(['undo b', 'undo a', 'redo a']);
   });
 
   test('a held key’s repeats stand for its first press: after something unexpected, nothing until pressed anew', async () => {
@@ -205,6 +230,7 @@ describe('UndoHistory', () => {
       const before = history.undo();
       gone(history);
       const after = history.undo();
+      expect(history.surprisedSince(2)).toBe(true); // the count after the two steps: a waiting key is dropped
       write.resolve();
       expect((await before).kind).toBe('empty');
       await after;

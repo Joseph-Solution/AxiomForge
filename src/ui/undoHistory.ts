@@ -95,7 +95,7 @@ export class UndoHistory {
   /**
    * Call as a key is pressed or a button clicked, before anything is awaited: undo() and redo() given the
    * result do nothing once something unexpected has happened since. `repeat` is a key event's (left out for a
-   * button): a held key's repeats stand for its first press.
+   * button): a held key's repeats stand for its first press, so call it for every key, whoever takes it.
    */
   press(repeat?: boolean): number {
     if (repeat) return this.held;
@@ -160,9 +160,9 @@ export class UndoHistory {
   private async apply(direction: 'undo' | 'redo', pressed: number, only?: UndoStep): Promise<UndoOutcome> {
     const entry = (direction === 'undo' ? this.undoable : this.redoable).at(-1);
     if (!entry || (only && entry.step !== only)) return { kind: 'empty' };
-    await entry.done;
+    const written = await entry.done;
     // Nothing is done in place of what was meant. Nothing unexpected also means `entry` is still the next one.
-    if (this.surprisedSince(pressed)) return { kind: 'empty' };
+    if (!written || this.surprisedSince(pressed)) return { kind: 'empty' };
     const generation = this.generation;
     try {
       await (direction === 'undo' ? entry.step.undo() : entry.step.redo!());

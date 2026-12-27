@@ -107,9 +107,9 @@ function mount({ slow = false } = {}) {
 const page = new Element();
 
 /** Ctrl+Z or Ctrl+Shift+Z on `target`; `repeat` as a key held down sends it again. */
-function press(command: Command, { repeat = false, target = page } = {}) {
+function press(command: Command, { repeat = false, target = page, isComposing = false } = {}) {
   const event = new Event('keydown', { cancelable: true });
-  const values = { key: 'z', code: 'KeyZ', ctrlKey: true, metaKey: false, altKey: false, shiftKey: command === 'redo', isComposing: false, repeat, target };
+  const values = { key: 'z', code: 'KeyZ', ctrlKey: true, metaKey: false, altKey: false, shiftKey: command === 'redo', isComposing, repeat, target };
   Object.defineProperties(event, Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value }])));
   (globals.window as EventTarget).dispatchEvent(event);
   return event;
@@ -196,12 +196,29 @@ describe('a key or a toast button, outside a note', () => {
     app.history.record(step('a'));
     const b = step('b');
     app.history.record(b);
-    for (const command of ['undo', 'redo'] as const) {
-      app.stepInOrder(command, b);
-      app.stepInOrder(command, b);
-      await app.save();
-    }
-    expect(log).toEqual(['undo b', 'redo b']);
+    app.stepInOrder('undo', b);
+    app.stepInOrder('undo', b);
+    await app.save();
+    expect(log).toEqual(['undo b']);
+    press('undo'); // two can be redone now, a first
+    await app.save();
+    const a = app.history.nextRedo()!;
+    app.stepInOrder('redo', a);
+    app.stepInOrder('redo', a);
+    await app.save();
+    expect(log).toEqual(['undo b', 'undo a', 'redo a']);
+  });
+
+  test('a hold that began in a text field goes on once the focus has moved, as any hold does', async () => {
+    const { log, step } = world();
+    const app = mount();
+    app.history.record(step('a'));
+    const field = new Element();
+    field.tagName = 'INPUT';
+    expect(press('undo', { target: field }).defaultPrevented).toBe(false);
+    press('undo', { repeat: true });
+    await settle();
+    expect(log).toEqual(['undo a']);
   });
 
   test('a held key, and the step’s own write fails: nothing, before or after, until pressed anew', async () => {
@@ -338,6 +355,30 @@ describe('a key in a note', () => {
     n.press('undo', { repeat: true });
     await settle();
     expect(n.text()).toBe('');
+  });
+
+  test('a hold whose first press went to the input method: the typing’s key still works', async () => {
+    const app = mount();
+    const n = note();
+    n.type('typed');
+    app.history.record(world().step('elsewhere')); // since any press the history has seen
+    press('undo', { target: n.editor.element as unknown as Element, isComposing: true });
+    n.press('undo', { repeat: true });
+    await settle();
+    expect(n.text()).toBe('');
+  });
+
+  test('a restored backup while a key waits: the typing stays', async () => {
+    const app = mount();
+    const n = note();
+    n.type('typed');
+    const write = deferred();
+    app.offerUndo(world().step('moved', { inNotes: ['n'] }), write.promise);
+    n.press('undo');
+    app.history.clear();
+    write.resolve();
+    await settle();
+    expect(n.text()).toBe('typed');
   });
 
   test('a change that arrives meanwhile: nothing is undone, in the graph or in the typing', async () => {
