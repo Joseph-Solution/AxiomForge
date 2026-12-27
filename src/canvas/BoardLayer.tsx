@@ -15,7 +15,6 @@ export interface BoardActions {
   nodeDown: (event: PointerEvent<HTMLDivElement>, node: BoardNode) => void;
   nodeMove: (event: PointerEvent<HTMLDivElement>) => void;
   nodeUp: (event: PointerEvent<HTMLDivElement>, node: BoardNode) => void;
-  nodeCancel: (event: PointerEvent<HTMLDivElement>) => void;
   nodeKey: (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => void;
   remove: (node: BoardNode) => void;
   showHidden: (hub: BoardNode) => void;
@@ -142,7 +141,6 @@ const NodeView = memo(function NodeView({ node, active, asked, far, actions }: {
       onPointerDown={(e) => actions.nodeDown(e, node)}
       onPointerMove={actions.nodeMove}
       onPointerUp={(e) => actions.nodeUp(e, node)}
-      onPointerCancel={actions.nodeCancel}
       onDoubleClick={() => actions.open(node.id)}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >

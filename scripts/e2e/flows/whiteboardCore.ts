@@ -451,38 +451,38 @@ export const whiteboardCoreFlows: Flow[] = [
 ];
 
 /**
- * The next write of a card placement waits until window.e2eFail(), then fails. Writes made meanwhile
- * queue behind it.
+ * The next write of a card placement waits until window.e2eFail(), then fails, or until window.e2eSave(), then
+ * goes through. Writes made meanwhile queue behind it.
  */
-async function failNextMove(page: Page, platform: Platform): Promise<void> {
+export async function failNextMove(page: Page, platform: Platform): Promise<void> {
   if (platform === 'desktop') {
     await page.evaluate(`(() => {
       const send = window.fetch;
-      let fail, taken = false;
-      const gate = new Promise((resolve) => (fail = resolve));
+      let settle, taken = false;
+      const gate = new Promise((resolve) => (settle = resolve));
       window.fetch = async (url, init) => {
         const request = String(url).includes('store_call') && JSON.parse(JSON.parse(init.body).request);
         if (!taken && request && request.op === 'commit' && request.writes.placements.length > 0) {
           taken = true;
-          await gate;
-          return send(url, { ...init, body: JSON.stringify({ request: JSON.stringify({ op: ${JSON.stringify(WRITE_FAILED)} }) }) });
+          if (await gate) return send(url, { ...init, body: JSON.stringify({ request: JSON.stringify({ op: ${JSON.stringify(WRITE_FAILED)} }) }) });
         }
         return send(url, init);
       };
-      window.e2eFail = () => { window.fetch = send; fail(); };
+      window.e2eFail = () => { window.fetch = send; settle(true); };
+      window.e2eSave = () => { window.fetch = send; settle(false); };
     })()`);
     return;
   }
   await page.evaluate(`(() => {
     const put = IDBObjectStore.prototype.put;
-    let taken = false, fail = false;
+    let taken = false, fail;
     IDBObjectStore.prototype.put = function (...args) {
       const request = put.apply(this, args);
       if (!taken && this.name === 'placements') {
         taken = true;
         const store = this;
         // A transaction stays open as long as it has a request under way.
-        const wait = () => { store.count().onsuccess = () => (fail ? abort() : wait()); };
+        const wait = () => { store.count().onsuccess = () => (fail === undefined ? wait() : fail && abort()); };
         const abort = () => {
           // What the app is told, and logs: the message the runner expects of a write made to fail.
           Object.defineProperty(store.transaction, 'error', { value: new Error(${JSON.stringify(WRITE_FAILED)}) });
@@ -498,6 +498,10 @@ async function failNextMove(page: Page, platform: Platform): Promise<void> {
       const log = console.error;
       console.error = (...args) => log(...args.map((a) => (String(a?.message).includes(${JSON.stringify(WRITE_FAILED)}) ? a.message : a)));
       fail = true;
+    };
+    window.e2eSave = () => {
+      IDBObjectStore.prototype.put = put;
+      fail = false;
     };
   })()`);
 }

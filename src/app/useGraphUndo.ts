@@ -1,11 +1,12 @@
 // App-level undo/redo history for graph changes outside the editor (docs/architecture/undo.md),
 // block-move sequencing, and the global capture-phase Ctrl+Z / Ctrl+Shift+Z shortcut.
 
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { getDisplayName } from '../core/tiptap';
 import { changeBodies, editorOfKey, openEditors, type OpenEditor } from '../editor/openEditors';
 import { graphStore } from '../store';
 import { blockMoveStep, type BlockMove, type MovedBlocks } from '../ui/blockMoveSteps';
+import { cancelDrag } from '../ui/cancelDrag';
 import { UserNotice } from '../ui/notice';
 import { TaskQueue } from '../ui/taskQueue';
 import { UndoHistory, type RecordUndo, type UndoStep } from '../ui/undoHistory';
@@ -102,12 +103,25 @@ export function useGraphUndo(options: GraphUndoOptions) {
     [history, inOrder, step],
   );
 
+  /** The undo key held now called a drag off: its repeats undo nothing either. */
+  const spentOnDrag = useRef(false);
+
   useEffect(() => {
     const inNote = async (editor: OpenEditor, command: 'undo' | 'redo') => {
       if (editor.isNext(command === 'undo' ? history.nextUndo() : history.nextRedo(), command)) await step(command);
       else editor.run(command);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      // A drag is called off first, and that press does nothing else (docs/architecture/undo.md).
+      if (undoCommand(pick(event))) {
+        if (cancelDrag()) spentOnDrag.current = true;
+        else if (!event.repeat) spentOnDrag.current = false;
+        if (spentOnDrag.current) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      }
       const element = event.target instanceof HTMLElement ? event.target : null;
       const editor = event.isComposing ? null : editorOfKey(element);
       const noteCommand = editor && undoCommand(pick(event));

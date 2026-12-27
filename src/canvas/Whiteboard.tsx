@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom';
 import { getDisplayName } from '../core/tiptap';
 import type { Entity, ViewPlacement } from '../core/types';
+import { CANCEL_DRAG } from '../ui/cancelDrag';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
 import { ContextMenu } from '../ui/ContextMenu';
@@ -20,6 +21,7 @@ import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, 
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
+import { dataLoaded, hold, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
 import { useBoardViewport } from './useBoardViewport';
@@ -48,12 +50,6 @@ interface WhiteboardProps {
   show: ShowRequest | null;
 }
 
-/** A position the board shows before the store confirms it. */
-interface Override extends Point {
-  /** Its save has committed: the next fresh data supersedes it, whatever it says. */
-  saved?: boolean;
-}
-
 interface Drag {
   id: string;
   pointerId: number;
@@ -79,56 +75,42 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const viewportRef = useRef<HTMLDivElement>(null);
   const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError);
   const data = useGraphQuery(viewId, loadDefaultBoard, onError);
-  /** Positions not yet confirmed by the store (dragging, or saved and awaiting reload). */
-  const [overrides, setOverrides] = useState<ReadonlyMap<string, Override>>(new Map());
+  /** What writes have set that the loaded data doesn't have yet (pending.ts). */
+  const [pending, setPending] = useState<Pending>(new Map());
+  /** Where the drag in progress has its card; apart from `pending`, so calling it off can't touch that. */
+  const [dragged, setDragged] = useState<Dragged | null>(null);
+  const shown = useMemo(() => shownPlaces(pending, dragged), [pending, dragged]);
   /** The card, label or loop that has the keyboard focus, or holds what has it. */
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
   const [menu, setMenu] = useState<BoardMenu | null>(null);
   const latest = useLatest({ onError });
 
-  // When fresh data arrives, drop the overrides the store has caught up with: the same position,
-  // or a committed save (data loaded after it wins, even if something moved the node again).
-  // Adjusted during render, so the board never draws a stale position for a frame.
+  // Fresh data has what had landed. Adjusted during render, so the board never draws a stale position for a frame.
   const [prunedFor, setPrunedFor] = useState(data);
   if (data !== prunedFor) {
     setPrunedFor(data);
-    if (data && overrides.size > 0) {
-      const stored = new Map(data.placements.map((p) => [p.entityId, p]));
-      const next = new Map(
-        [...overrides].filter(([id, pos]) => !pos.saved && (stored.get(id)?.x !== pos.x || stored.get(id)?.y !== pos.y)),
-      );
-      if (next.size !== overrides.size) setOverrides(next);
-    }
+    setPending(dataLoaded(pending));
   }
-
-  const dropOverride = useCallback((id: string, only?: Override) => {
-    setOverrides((current) => {
-      if (!current.has(id) || (only && current.get(id) !== only)) return current;
-      const next = new Map(current);
-      next.delete(id);
-      return next;
-    });
-  }, []);
 
   // Built when the data changes. A drag only moves nodes on it; an automatic hub being dragged is
   // built once as if placed, which it will be.
   const pinned = useMemo(() => {
     const placed = new Set(data?.placements.map((p) => p.entityId));
-    return JSON.stringify([...overrides.keys()].filter((id) => !placed.has(id)));
-  }, [data, overrides]);
+    return JSON.stringify([...shown.keys()].filter((id) => !placed.has(id)));
+  }, [data, shown]);
   const built = useMemo(() => (data ? buildBoard(withPinned(data, JSON.parse(pinned) as string[])) : null), [data, pinned]);
-  const board = useMemo(() => built && moveNodes(built, overrides), [built, overrides]);
+  const board = useMemo(() => built && moveNodes(built, shown), [built, shown]);
   const nodesById = useMemo(() => new Map(board?.nodes.map((n) => [n.id, n]) ?? []), [board]);
 
   // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
   const drawn = useMemo(() => {
     if (!board) return null;
-    const keep = new Set(overrides.keys());
+    const keep = new Set(shown.keys());
     if (focusedId) keep.add(focusedId);
     return visibleBoard(board, nodesById, { left, top, right, bottom }, keep);
-  }, [board, nodesById, left, top, right, bottom, overrides, focusedId]);
+  }, [board, nodesById, left, top, right, bottom, shown, focusedId]);
 
   // A large board zoomed far out is painted (docs/architecture/canvas.md#zoomed-far-out). Only what is being used is
   // an element over it: the piece under the pointer, the focused one, the dragged one and the one with the menu. So
@@ -140,8 +122,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const menuId = menu?.id ?? null;
   const elements = useMemo(() => {
     if (!drawn || !far) return drawn;
-    return onlyPieces(drawn, new Set([...overrides.keys(), ...[pointedId, focusedId, menuId].filter((id) => id !== null)]));
-  }, [drawn, far, overrides, pointedId, focusedId, menuId]);
+    return onlyPieces(drawn, new Set([...shown.keys(), ...[pointedId, focusedId, menuId].filter((id) => id !== null)]));
+  }, [drawn, far, shown, pointedId, focusedId, menuId]);
 
   /**
    * Every change to the board is one write and one undo step (docs/architecture/undo.md). A step
@@ -184,7 +166,40 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
 
   // ------------------------------------------------------------ nodes: drag, click
+  /** Ends the drag in progress with nothing written, so its card is where it was. False if there was none. */
+  const callOff = useCallback(() => {
+    if (!drag.current) return false;
+    drag.current = null;
+    setDragged(null);
+    return true;
+  }, []);
+
+  // What else calls a drag off (docs/architecture/canvas.md#calling-a-drag-off).
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && callOff()) event.preventDefault();
+    };
+    const onLost = (event: globalThis.PointerEvent) => {
+      if (drag.current?.pointerId === event.pointerId) callOff();
+    };
+    const onAsked = (event: Event) => {
+      if (callOff()) event.preventDefault();
+    };
+    window.addEventListener('keydown', onKey, true);
+    // Follows a cancelled pointer too. Heard on the window: a card taken out of the page mid-drag tells the document.
+    window.addEventListener('lostpointercapture', onLost);
+    window.addEventListener('blur', callOff);
+    window.addEventListener(CANCEL_DRAG, onAsked);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('lostpointercapture', onLost);
+      window.removeEventListener('blur', callOff);
+      window.removeEventListener(CANCEL_DRAG, onAsked);
+    };
+  }, [callOff]);
+
   const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
+    callOff(); // a second finger on another card
     element.setPointerCapture(event.pointerId);
     drag.current = {
       id: node.id,
@@ -203,44 +218,37 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const onNodeMove = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d || d.pointerId !== event.pointerId) return;
+    // The right button pressed too. (A release that never came is a lost capture: the browser says so first.)
+    if (event.buttons & 2) return void callOff();
     const dx = (event.clientX - d.startX) / viewport.k;
     const dy = (event.clientY - d.startY) / viewport.k;
     if (!d.moved && Math.hypot(dx, dy) * viewport.k < 4) return;
     d.moved = true;
-    setOverrides((current) => new Map(current).set(d.id, { x: d.origin.x + dx, y: d.origin.y + dy }));
+    setDragged({ id: d.id, at: { x: d.origin.x + dx, y: d.origin.y + dy } });
   };
   const onNodeUp = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
     const d = drag.current;
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
+    setDragged(null);
     if (!d.moved) return onSelect(node.id);
     const x = Math.round(d.origin.x + (event.clientX - d.startX) / viewport.k);
     const y = Math.round(d.origin.y + (event.clientY - d.startY) / viewport.k);
     // Dragged back where it was: nothing to write, and no undo step that changes nothing.
-    if (node.placed && x === d.origin.x && y === d.origin.y) return dropOverride(node.id);
-    const pending: Override = { x, y };
-    setOverrides((current) => new Map(current).set(node.id, pending));
+    if (node.placed && x === d.origin.x && y === d.origin.y) return;
     const stored = data?.placements.find((p) => p.entityId === node.id);
     // Dragging an automatic hub pins it: from now on it has its own placement.
     const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
     // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
-    place([{ entityId: node.id, placement, only: ['at'], adds: node.hideOnRemove }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
-      .then(
-        () =>
-          setOverrides((current) =>
-            current.get(node.id) === pending ? new Map(current).set(node.id, { ...pending, saved: true }) : current,
-          ),
-        (error: unknown) => {
-          dropOverride(node.id, pending); // back to where the store has it
-          latest.current.onError(error);
-        },
-      );
-  };
-  const onNodeCancel = (event: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d || d.pointerId !== event.pointerId) return;
-    drag.current = null;
-    if (d.moved) dropOverride(d.id); // nothing was saved: back to the stored (or automatic) position
+    const write = place([{ entityId: node.id, placement, only: ['at'], adds: node.hideOnRemove }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` });
+    setPending((current) => hold(current, node.id, 'at', { x, y }, write));
+    write.then(
+      () => setPending((current) => writeLanded(current, write)),
+      (error: unknown) => {
+        setPending((current) => writeFailed(current, write)); // back to where the store has it
+        latest.current.onError(error);
+      },
+    );
   };
 
   /**
@@ -270,7 +278,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         const text = { label: `Removed “${node.label}” from the board`, what: `the removal of “${node.label}” from the board` };
         await place([{ entityId: node.id, placement: null }], text, { toast: true });
       }
-      dropOverride(node.id);
     } catch (e) {
       onError(e);
     }
@@ -358,7 +365,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       const dropped = JSON.parse(raw) as Pick<Entity, 'id' | 'kind'> & { name?: string };
       // Dropping a node that is already on the board moves it (keeping its size and style).
       const existing = data?.placements.find((p) => p.entityId === dropped.id);
-      if (overrides.has(dropped.id)) dropOverride(dropped.id);
       const name = `“${dropped.name ?? nodesById.get(dropped.id)?.label ?? ''}”`;
       const text = nodesById.get(dropped.id)?.placed
         ? { label: `Moved ${name}`, what: `the move of ${name}` }
@@ -435,7 +441,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     nodeDown: onNodeDown,
     nodeMove: onNodeMove,
     nodeUp: onNodeUp,
-    nodeCancel: onNodeCancel,
     nodeKey: onNodeKey,
     remove: (node) => void removeFromBoard(node),
     showHidden,
@@ -448,7 +453,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       nodeDown: (event, node) => handlers.current.nodeDown(event, node),
       nodeMove: (event) => handlers.current.nodeMove(event),
       nodeUp: (event, node) => handlers.current.nodeUp(event, node),
-      nodeCancel: (event) => handlers.current.nodeCancel(event),
       nodeKey: (event, node) => handlers.current.nodeKey(event, node),
       remove: (node) => handlers.current.remove(node),
       showHidden: (hub) => handlers.current.showHidden(hub),

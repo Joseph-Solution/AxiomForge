@@ -572,7 +572,7 @@ export const contextMenusFlows: Flow[] = [
       await eventually(() => card(page, 'E2E Board three'), (c) => !!c && Math.abs(c.x + c.w / 2 - spot.x) < 3 && Math.abs(c.y + c.h / 2 - spot.y) < 3, (c) => `added at ${JSON.stringify(c)}, not at ${JSON.stringify(spot)}`);
       await sleep(SAVE_MS);
 
-      // None during a drag, which goes on: the card ends where the left button lets it go.
+      // None during a drag, which it calls off (F93): the card is back, and stays there.
       const { grip, card: from } = await holdOf(page, 'E2E Board three');
       const mid = { x: grip.x + 10, y: grip.y - 20 };
       await page.mouse('mousePressed', grip, { buttons: 1 });
@@ -583,7 +583,7 @@ export const contextMenusFlows: Flow[] = [
       expect(await page.evaluate<boolean>(MENU_CLOSED), 'a menu opened during a drag');
       await page.mouse('mouseMoved', { x: grip.x + 20, y: grip.y - 40 }, { buttons: 1 });
       await page.mouse('mouseReleased', { x: grip.x + 20, y: grip.y - 40 }, { buttons: 0 });
-      await eventually(() => card(page, 'E2E Board three'), (c) => !!c && Math.abs(c.x - from.x - 20) < 3 && Math.abs(c.y - from.y + 40) < 3, (c) => `dragged from ${JSON.stringify(from)} to ${JSON.stringify(c)}`);
+      await eventually(() => card(page, 'E2E Board three'), (c) => !!c && Math.abs(c.x - from.x) < 3 && Math.abs(c.y - from.y) < 3, (c) => `a called-off drag went from ${JSON.stringify(from)} to ${JSON.stringify(c)}`);
       await sleep(SAVE_MS);
 
       // The Menu key asks about the card with the focus, even one that another covers.
