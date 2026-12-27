@@ -1903,6 +1903,30 @@ button:disabled {
   pointer-events: none;
 }
 
+/* "New note here": the title field, at normal text size at any zoom, over the card or in its place (NewNoteTitle.tsx). */
+.new-note {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
+  cursor: auto;
+}
+
+.new-note input {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  line-height: 20px;
+}
+
 .canvas-world {
   position: absolute;
   left: 0;

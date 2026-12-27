@@ -7,7 +7,7 @@ import type { Board, BoardEdge, BoardLoop, BoardNode } from './board';
 export type NodeAction = 'open' | 'inspect' | 'show-hidden' | 'default-size' | 'remove' | 'delete';
 export type GroupAction = 'remove' | 'clear';
 export type LineAction = 'inspect' | 'open' | 'expand';
-export type SpaceAction = 'add' | 'fit' | 'reset-zoom';
+export type SpaceAction = 'new' | 'add' | 'fit' | 'reset-zoom';
 
 /** A card or a hub. */
 export function nodeMenu({ entity, hidden, placed, hideOnRemove, sized }: Pick<BoardNode, 'hidden' | 'placed' | 'hideOnRemove' | 'sized'> & { entity: Pick<BoardNode['entity'], 'kind'> }): Array<MenuItem<NodeAction>> {
@@ -43,6 +43,7 @@ export function lineMenu(expandable: boolean): Array<MenuItem<LineAction>> {
 /** The empty board. `canAdd`: something is selected, and it isn't on the board. */
 export function spaceMenu(canAdd: boolean): Array<MenuItem<SpaceAction>> {
   return [
+    { action: 'new', label: 'New note here' },
     { action: 'add', label: 'Add the selected note here', disabled: !canAdd },
     { action: 'fit', label: 'Fit', separated: true },
     { action: 'reset-zoom', label: 'Zoom to 100%' },

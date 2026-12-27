@@ -10,6 +10,7 @@ import type { Entity, ViewPlacement } from '../core/types';
 import { cancelDrag } from '../ui/cancelDrag';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
+import type { NewCard } from '../app/useEntityActions';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
 import { UserNotice } from '../ui/notice';
@@ -20,6 +21,7 @@ import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes,
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
+import { NewNoteTitles } from './NewNoteTitle';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, holdAll, shownPlaces, shownSizes, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
@@ -30,6 +32,7 @@ import { ToolSwitch } from './ToolSwitch';
 import { useBoardViewport } from './useBoardViewport';
 import { useBoardTool, useBoxSelect } from './useBoxSelect';
 import { useCardDrag } from './useCardDrag';
+import { useNewNotes } from './useNewNotes';
 import type { Viewport } from '../ui/viewState';
 import { drawnArea, visibleBoard } from './visibleBoard';
 
@@ -51,6 +54,8 @@ interface WhiteboardProps {
   onDelete: (entity: { id: string; name: string }) => void;
   onError: (error: unknown) => void;
   onUndoable: RecordUndo;
+  /** "New note here": makes the note with its card, and selects it (useEntityActions). */
+  onNewNote: (card: NewCard) => Promise<boolean>;
   /** To bring into the middle, once the board is loaded; added if it isn't on it. */
   show: ShowRequest | null;
   /** Raised by each ordinary selection, which ends the group (selection.ts). */
@@ -75,7 +80,7 @@ const removes = (key: string) => key === 'Delete' || key === 'Backspace';
 
 const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
 
-export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, show, picks, onGroup }: WhiteboardProps) {
+export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, onNewNote, show, picks, onGroup }: WhiteboardProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   /** Several cards selected together (selection.ts), made at one `picks`: an ordinary selection since ends it. */
   const [group, setGroup] = useState({ at: picks, ids: NO_GROUP });
@@ -304,7 +309,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
    * element is made first, then pressed as any other.
    */
   const onPointerPressed = (event: PointerEvent) => {
-    if (!far || !drawn || event.button !== 0 || (event.target as HTMLElement).closest('[data-board-id]')) return;
+    if (!far || !drawn || event.button !== 0 || (event.target as HTMLElement).closest('[data-board-id], .new-note')) return;
     const id = pieceAt(drawn, toWorld(event.clientX, event.clientY));
     if (!id) return; // the bare board: a pan
     event.stopPropagation();
@@ -372,6 +377,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (show && loaded) showEntity.current(show);
   }, [show, loaded, showEntity]);
 
+  const newNotes = useNewNotes({ viewId, grouped: members.size > 0, onCreate: onNewNote, onError });
+
   // ------------------------------------------------------------ right-click menus
   const current = menu && menu.viewport === viewport && (!menu.group || sameIds(menu.group, members));
   const subject = current && board ? boardMenuSubject(menu.id, board) : null;
@@ -382,8 +389,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     event.preventDefault();
     // A card or the board is being dragged with another button: that goes on, and nothing is asked.
     if (drag.current || box.current?.moved || event.buttons & ~2) return;
-    const at = toWorld(event.clientX, event.clientY);
-    // The Menu key on the area: the board's menu.
+    // The Menu key on the area: the board's menu, for the middle of the view.
+    const at = event.button === -1 ? center() : toWorld(event.clientX, event.clientY);
     const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null);
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
@@ -401,7 +408,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     else if ('from' in line) expand(line, edgeGeometry(nodesById.get(line.from)!, nodesById.get(line.to)!, line.bend).mid);
   };
   const onSpaceAction = (action: SpaceAction) => {
-    if (action === 'add') addSelected(menu!.at);
+    if (action === 'new') {
+      endGroup();
+      newNotes.start(menu!.at);
+    } else if (action === 'add') addSelected(menu!.at);
     else if (action === 'fit') fit(board?.nodes ?? []);
     else resetZoom();
   };
@@ -496,6 +506,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
             <p>Drag notes or relations from the list onto the board.</p>
           </div>
         )}
+        {size && <NewNoteTitles notes={newNotes.notes} viewport={viewport} size={size} nodes={nodesById} placements={data?.placements} board={viewportRef} onDone={newNotes.done} />}
       </div>
 
       {menu?.group && subject?.kind === 'node' && (
