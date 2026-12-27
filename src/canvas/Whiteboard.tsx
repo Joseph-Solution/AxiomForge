@@ -205,11 +205,18 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   // ------------------------------------------------------------ nodes: drag, click
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
+  /** A link asked for by name or by drag: it ends the group, and a group chosen while it is being saved stays. */
+  const isGrouped = useLatest(members.size > 0);
+  const linkNotes = (link: DrawLink) => {
+    endGroup();
+    isGrouped.current = false;
+    onLink({ ...link, keeps: () => !isGrouped.current });
+  };
   const drawLineRef = useRef<DrawLine | null>(null);
   const openLinkPick = (sourceId: string, handle: Element) => setLinkPick({ sourceId, anchor: handle.getBoundingClientRect(), viewport });
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
     ...{ viewId, toWorld, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
-    ...{ boardRef: viewportRef, drawLineRef, onLink, onLinkPress: openLinkPick, busy: () => box.current !== null || panning() },
+    ...{ boardRef: viewportRef, drawLineRef, onLink: linkNotes, onLinkPress: openLinkPick, busy: () => box.current !== null || panning() },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
@@ -388,7 +395,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   }, [show, loaded, showEntity]);
 
   const newNotes = useNewNotes({ viewId, grouped: members.size > 0, onCreate: onNewNote, onError });
-  const isGrouped = useLatest(members.size > 0);
 
   // ------------------------------------------------------------ right-click menus
   const current = menu && menu.viewport === viewport && (!menu.group || sameIds(menu.group, members));
@@ -538,7 +544,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
       )}
       {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
-      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={(link) => { endGroup(); isGrouped.current = false; onLink({ ...link, keeps: () => !isGrouped.current }); }} />}
+      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={linkNotes} />}
     </section>
   );
 }
