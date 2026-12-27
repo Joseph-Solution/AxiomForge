@@ -1,4 +1,4 @@
-// Block menu, outline folding, and cross-note block move flows (F44–F46).
+// Block menu, outline folding, cross-note block move and drop undo flows (F44–F46, F89).
 
 import { ALT, CTRL, SHIFT, sleep } from '../cdp';
 import {
@@ -8,6 +8,7 @@ import {
   SAVE_MS,
   blockIdExists,
   blockIdOf,
+  clickLineEnd,
   eventually,
   expect,
   focusBodyEnd,
@@ -438,6 +439,144 @@ export const outlineAndBlocksFlows: Flow[] = [
       await sleep(SAVE_MS);
       expect((await lines()) === 'p:one|p:goes by drag|p:three!', `the typed note after twelve Ctrl+Z: ${await lines()}`);
       expect(await page.evaluate<boolean>(`document.querySelector('.editor-pane .title-input')?.value === 'E2E Move typed'`), 'the note itself was undone');
+    },
+  },
+  {
+    id: 'F89',
+    name: 'a drop is an undo step of its own: typed at once after a drag by ⋮⋮ (one block, several, a folded section, and into the Inspector’s editor), Ctrl+Z takes back the typing alone, then the drag; Ctrl+Y brings back the drag, then the typing',
+    platforms: BOTH,
+    async run({ page }) {
+      const GRIP = '[aria-label="Drag to move block"]';
+      const IN = '.inspector-editor .ProseMirror';
+      /** An editor's top-level blocks as `tag:text`, folded or not: a redo of the drag opens a fold (undo.md). */
+      const blocks = (editor: string) =>
+        page.evaluate<string>(`[...document.querySelector(${JSON.stringify(editor)}).children].map((e) => e.tagName.toLowerCase() + ':' + [...e.childNodes].filter((n) => !n.classList?.contains('fold-more')).map((n) => n.textContent).join('')).join('|')`);
+      const reads = (want: string, when: string, editor = EDITOR) => eventually(() => blocks(editor), (b) => b === want, (b) => `${when}: ${b}, not ${want}`);
+      /** The pointer on a line of the note, and its ⋮⋮. */
+      const gripOf = async (text: string, modifiers = 0) => {
+        const at = await page.center(`${EDITOR} :is(p, h1)`, text);
+        // Two movements: the first one closes an open menu when Shift is held.
+        for (const x of [at.x, at.x + 2]) await page.mouse('mouseMoved', { x, y: at.y }, { button: 'none', modifiers });
+        await eventually(
+          () => page.evaluate<number>(`(() => { const r = document.querySelector('${GRIP}')?.getBoundingClientRect(); return r ? r.top + r.height / 2 : -1; })()`),
+          (y) => Math.abs(y - at.y) < 16,
+          (y) => `the handle of "${text}" at ${at.y}, not ${y}`,
+        );
+        return page.center(GRIP);
+      };
+      /** Low at the right end of a line: a block dropped there lands after it. */
+      const after = (text: string, editor = EDITOR) =>
+        page.evaluate<{ x: number; y: number }>(`(() => {
+          const line = [...document.querySelectorAll(${JSON.stringify(`${editor} p`)})].find((e) => e.textContent === ${JSON.stringify(text)});
+          line.scrollIntoView({ block: 'nearest' });
+          const r = line.getBoundingClientRect();
+          return { x: r.right - 4, y: r.bottom - 2 };
+        })()`);
+      /**
+       * Drags and types, then undoes both and redoes both, one step at a time. The history joins edits less than
+       * half a second apart, by `Date.now()`: the page's clock stands still from before the drag until the editor
+       * has the typed text, so a slow computer can't part them.
+       */
+      const check = async (what: string, drag: () => Promise<string>, type: () => Promise<void>, want: { before: string; dropped: string; typed: string }, editor = EDITOR) => {
+        await page.evaluate(`(() => { const real = Date.now; const at = real(); Date.now = () => at; window.restoreClock = () => { Date.now = real; }; })()`);
+        try {
+          const outcome = await drag();
+          expect(outcome === 'dropped', `${what}, the drag: ${outcome}`);
+          await type();
+          await page.waitFor(`document.querySelector(${JSON.stringify(editor)}).editor.state.doc.textContent.includes('X')`, `${what}: the typed text in the editor`);
+        } finally {
+          await page.evaluate(`window.restoreClock()`);
+        }
+        await reads(want.typed, `${what}, dragged and typed`, editor);
+        const steps: Array<[when: string, key: string, reads: string]> = [
+          ['Ctrl+Z', 'z', want.dropped],
+          ['a second Ctrl+Z', 'z', want.before],
+          ['Ctrl+Y', 'y', want.dropped],
+          ['a second Ctrl+Y', 'y', want.typed],
+        ];
+        for (const [when, key, state] of steps) {
+          await page.press(key, CTRL);
+          await reads(state, `${what}, ${when}`, editor);
+        }
+      };
+      /** A new note with these lines. */
+      const note = async (title: string, lines: string[]) => {
+        await newNote(page, title, lines[0]);
+        await focusBodyEnd(page);
+        for (const line of lines.slice(1)) {
+          await page.press('Enter');
+          await page.type(line);
+        }
+        await sleep(SAVE_MS);
+      };
+
+      // One block: ProseMirror's own drop. The block stays selected, so what is typed takes its place.
+      await note('E2E Drop one', ['one', 'two', 'three']);
+      const oneFrom = await gripOf('one');
+      const oneTo = await after('three');
+      await check('one block', () => page.html5Drag(oneFrom, oneTo), () => page.type('X'), {
+        before: 'p:one|p:two|p:three',
+        dropped: 'p:two|p:three|p:one',
+        typed: 'p:two|p:three|p:X',
+      });
+
+      // Several blocks, selected by ⋮⋮ and Shift+click: the app's drop.
+      await note('E2E Drop several', ['one', 'two', 'three', 'four']);
+      await page.clickAt(await gripOf('one'));
+      await page.waitFor(`!!document.activeElement?.closest(${JSON.stringify(MENU)})`, 'the block menu, focused');
+      await page.clickAt(await gripOf('two', SHIFT), { modifiers: SHIFT });
+      await page.waitFor(`document.querySelectorAll('${EDITOR} .block-selected').length === 2`, 'two blocks selected');
+      const manyFrom = await gripOf('two');
+      const manyTo = await after('four');
+      await check('several blocks', () => page.html5Drag(manyFrom, manyTo), () => page.type('X'), {
+        before: 'p:one|p:two|p:three|p:four',
+        dropped: 'p:three|p:four|p:one|p:two',
+        typed: 'p:three|p:four|p:X',
+      });
+
+      // A folded section, typed in at the end of its heading.
+      await note('E2E Drop folded', ['intro', '# Alpha', 'alpha', '# Beta', 'beta']);
+      await clickLineEnd(page, `${EDITOR} h1`);
+      await page.press('{', CTRL | SHIFT);
+      await page.waitFor(`document.querySelector('${EDITOR} .fold-hidden')?.textContent === 'alpha'`, 'the section folded');
+      const foldedFrom = await gripOf('Alpha');
+      const foldedTo = await after('beta');
+      const headingEnd = async () => {
+        await page.evaluate(`(() => {
+          const heading = [...document.querySelectorAll('${EDITOR} h1')].find((h) => h.textContent.startsWith('Alpha'));
+          getSelection().collapse(heading.firstChild, 'Alpha'.length);
+        })()`);
+        // The editor hears of it on selectionchange.
+        await page.waitFor(`(() => { const s = document.querySelector('${EDITOR}').editor.state.selection; return s.empty && s.$head.parent.textContent === 'Alpha' && s.$head.parentOffset === 'Alpha'.length; })()`, 'the cursor at the end of the heading');
+        await page.type('X');
+      };
+      await check('a folded section', () => page.html5Drag(foldedFrom, foldedTo), headingEnd, {
+        // (The empty line at the end is the one the editor added under the last heading typed.)
+        before: 'p:intro|h1:Alpha|p:alpha|h1:Beta|p:beta|p:',
+        dropped: 'p:intro|h1:Beta|p:beta|h1:Alpha|p:alpha|p:',
+        typed: 'p:intro|h1:Beta|p:beta|h1:AlphaX|p:alpha|p:',
+      });
+
+      // Into the Inspector's editor, which has no ⋮⋮ of its own: a block of the note dropped on a link's notes.
+      await newNote(page, 'E2E Drop target');
+      await note('E2E Drop beside', ['carried']);
+      await focusBodyEnd(page);
+      await page.press('Enter');
+      await page.type('see [[E2E Drop target');
+      await pickSuggestion(page, 'E2E Drop target');
+      await sleep(SAVE_MS);
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Drop target');
+      await page.waitFor(`!!document.querySelector('${IN}')`, 'the Inspector’s editor');
+      await page.click(IN);
+      await page.type('kept');
+      await sleep(SAVE_MS);
+      const besideFrom = await gripOf('carried');
+      const besideTo = await after('kept', IN);
+      await check('into the Inspector', () => page.html5Drag(besideFrom, besideTo), () => page.type('X'), {
+        before: 'p:kept',
+        dropped: 'p:kept|p:carried',
+        typed: 'p:kept|p:X',
+      }, IN);
     },
   },
 ];
