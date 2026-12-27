@@ -57,7 +57,7 @@ function checkedOut(): RunContext['commit'] {
 
 const context: RunContext = { commit: checkedOut(), startedAt: new Date(), windows: {} };
 
-/** Targets still running, stopped if the run is interrupted (never leave a browser on a port). */
+/** Targets still running, stopped if the run is interrupted (never leave a browser running). */
 const running = new Set<Target>();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {

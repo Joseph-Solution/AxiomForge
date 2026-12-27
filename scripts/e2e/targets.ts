@@ -4,10 +4,16 @@
 // - desktop: the release app (src-tauri/target/release, SQLite) on a scratch AXIOMFORGE_DATA_DIR,
 //   driven through WebView2's DevTools port.
 // Neither touches the user's notes. See docs/guides/dev-process.md (Test layers).
+//
+// Runs from several folders can go on at once: no port and no scratch folder is shared. Whoever listens asks
+// the system for a free port (port 0), so there is no gap between finding one and using it, and the runner
+// learns a browser's port only from the profile it gave that browser.
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { preview, type PreviewServer } from 'vite';
 import { Page, sleep } from './cdp';
 import { describeMachine, describePage, keepReport } from './describe';
 import { APP_READY, START_LIMITS, StartError, awaitStart, formatTimes, type DevToolsTarget, type PageState } from './start';
@@ -69,10 +75,6 @@ const ROOT = resolve(import.meta.dir, '../..');
 // so an absolute CARGO_TARGET_DIR (such as <repo>/src-tauri/target-e2e) builds and tests a copy
 // beside it (docs/guides/getting-started.md).
 export const DESKTOP_EXE = join(resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'src-tauri/target'), 'release/axiomforge.exe');
-/** Windows can reserve a range that holds it (`netsh interface ipv4 show excludedportrange protocol=tcp`): E2E_VITE_PORT picks another. */
-const VITE_PORT = Number(process.env.E2E_VITE_PORT ?? 5176);
-const BROWSER_DEBUG_PORT = 9334;
-const DESKTOP_DEBUG_PORT = 9333;
 /** The release app's own page. Its window opens on `about:blank` first. */
 const DESKTOP_APP_URL = 'http://tauri.localhost/';
 
@@ -121,24 +123,36 @@ export function desktopWebviewArgs(): string {
   const prefix = '--disable-features=';
   const features = [...WRY_DISABLED_FEATURES, ...NO_THROTTLING.filter((a) => a.startsWith(prefix)).flatMap((a) => a.slice(prefix.length).split(','))];
   const other = NO_THROTTLING.filter((a) => !a.startsWith(prefix));
-  return [`--remote-debugging-port=${DESKTOP_DEBUG_PORT}`, ...other, `${prefix}${features.join(',')}`].join(' ');
+  return ['--remote-debugging-port=0', ...other, `${prefix}${features.join(',')}`].join(' ');
 }
 
 /**
- * A port still answering means an earlier run left its browser or app open: never reuse it. WebView2
- * outlives the app by a moment, so a flow launching right after another closed its app waits first.
+ * The DevTools port of the browser that was started on this profile: given port 0, it takes a free one and
+ * writes it into the profile. A browser of another run has another profile, so it is never this one's.
+ * Throws until the file is written.
  */
-export async function requireFree(port: number, what: string, waitMs = 10_000): Promise<void> {
-  const until = performance.now() + waitMs;
-  do {
-    try {
-      await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(500) });
-    } catch {
-      return; // nothing listening
+export function devToolsPort(profile: string): number {
+  const written = /^(\d+)\r?\n/.exec(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8'));
+  if (!written) throw new Error(`the browser has not written its DevTools port yet (${profile})`);
+  return Number(written[1]);
+}
+
+/** Ports from 1024 up that Chrome refuses to load a page from (ERR_UNSAFE_PORT); the system can give one. */
+export const UNSAFE_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
+/** `vite preview` of the build in `root`/dist, inside this process, on a free port of this run's own. */
+export async function serveBuild(root: string): Promise<{ url: string; close(): Promise<void> }> {
+  const refused: PreviewServer[] = []; // held until a good one is found, so the system gives another
+  try {
+    for (;;) {
+      const server = await preview({ root, logLevel: 'error', preview: { host: '127.0.0.1', port: 0, strictPort: true } });
+      const { port } = server.httpServer.address() as AddressInfo;
+      if (!UNSAFE_PORTS.has(port)) return { url: `http://127.0.0.1:${port}/`, close: () => server.close() };
+      refused.push(server);
     }
-    await sleep(100);
-  } while (performance.now() < until);
-  throw new Error(`port ${port} is already in use (a ${what} left open by an earlier run?). Close it and run again.`);
+  } finally {
+    await Promise.all(refused.map((server) => server.close()));
+  }
 }
 
 const PAGE_STATE = `({ url: location.href, readyState: document.readyState, ready: ${APP_READY} })`;
@@ -151,11 +165,11 @@ const PAGE_STATE = `({ url: location.href, readyState: document.readyState, read
 /** The app was started, and never got ready: not a port in use, or a build that is missing. */
 export class AppStartError extends Error {}
 
-async function startPage(platform: Platform, port: number, isApp: (url: string) => boolean, process: { pid: number; exitCode: number | null }, printed: () => string): Promise<Page> {
+async function startPage(platform: Platform, port: () => number, isApp: (url: string) => boolean, process: { pid: number; exitCode: number | null }, printed: () => string): Promise<Page> {
   let whileSlow: Promise<string> | null = null;
   try {
     const { page, times } = await awaitStart<Page>({
-      targets: () => pageTargets(port),
+      targets: async () => pageTargets(port()),
       isApp,
       connect: (target) => Page.connect(target.webSocketDebuggerUrl),
       look: (page) => page.evaluate<PageState>(PAGE_STATE),
@@ -201,36 +215,19 @@ export async function slowDown(page: Page): Promise<void> {
 export async function launchBrowser(): Promise<Target> {
   const browser = BROWSERS.find((path) => existsSync(path));
   if (!browser) throw new Error('No Edge or Chrome found for the browser target');
-  await requireFree(BROWSER_DEBUG_PORT, 'test browser');
-  await requireFree(VITE_PORT, 'vite preview');
   const profile = mkdtempSync(join(tmpdir(), 'axiomforge-e2e-browser-'));
   // A production build served by `vite preview`: no dependency re-optimizing mid-run, and the same
   // bundle the desktop app ships (dist/).
   const viteBin = join(ROOT, 'node_modules/vite/bin/vite.js');
   const build = Bun.spawnSync([process.execPath, viteBin, 'build', '--logLevel', 'error'], { cwd: ROOT, stderr: 'pipe' });
   if (build.exitCode !== 0) throw new Error(`vite build failed: ${build.stderr.toString()}`);
-  const vite = Bun.spawn([process.execPath, viteBin, 'preview', '--host', '127.0.0.1', '--port', String(VITE_PORT), '--strictPort'], {
-    cwd: ROOT,
-    stdout: 'ignore',
-    stderr: 'ignore',
-  });
-  const appUrl = `http://127.0.0.1:${VITE_PORT}/`;
-  for (let i = 0; ; i++) {
-    try {
-      if ((await fetch(appUrl)).ok) break;
-    } catch {
-      if (i > 120) {
-        vite.kill();
-        throw new Error('vite preview did not start');
-      }
-    }
-    await sleep(250);
-  }
+  const vite = await serveBuild(ROOT);
+  const appUrl = vite.url;
   const chromium = Bun.spawn(
     [
       browser,
       '--headless=new',
-      `--remote-debugging-port=${BROWSER_DEBUG_PORT}`,
+      '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       '--window-size=1400,900',
       '--no-first-run',
@@ -241,13 +238,15 @@ export async function launchBrowser(): Promise<Target> {
     ],
     { stdout: 'ignore', stderr: 'ignore' },
   );
-  const page = await startPage('browser', BROWSER_DEBUG_PORT, (url) => url.startsWith(appUrl), chromium, () => '').catch(async (error) => {
+  const page = await startPage('browser', () => devToolsPort(profile), (url) => url.startsWith(appUrl), chromium, () => '').catch(async (error) => {
     chromium.kill();
-    vite.kill();
     await chromium.exited;
+    await vite.close();
     await removeWhenFree(profile);
     throw error;
   });
+  const port = devToolsPort(profile);
+  const devTools = `http://127.0.0.1:${port}`;
   const savedDir = join(profile, 'e2e-saved');
   mkdirSync(savedDir);
   await page.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: savedDir });
@@ -255,15 +254,15 @@ export async function launchBrowser(): Promise<Target> {
     platform: 'browser',
     page,
     savedDir,
-    pageCount: async () => (await pageTargets(BROWSER_DEBUG_PORT)).filter((t) => t.type === 'page').length,
+    pageCount: async () => (await pageTargets(port)).filter((t) => t.type === 'page').length,
     takeOpenedUrls: async () => {
-      const opened = (await pageTargets(BROWSER_DEBUG_PORT)).filter((t) => t.type === 'page' && !t.url.startsWith(appUrl));
-      for (const tab of opened) await fetch(`http://127.0.0.1:${BROWSER_DEBUG_PORT}/json/close/${tab.id}`);
+      const opened = (await pageTargets(port)).filter((t) => t.type === 'page' && !t.url.startsWith(appUrl));
+      for (const tab of opened) await fetch(`${devTools}/json/close/${tab.id}`);
       return opened.map((t) => t.url);
     },
     recentOutput: () => '',
     openSecondTab: async ({ guarded = false, before = '' } = {}) => {
-      const response = await fetch(`http://127.0.0.1:${BROWSER_DEBUG_PORT}/json/new?about:blank`, { method: 'PUT' });
+      const response = await fetch(`${devTools}/json/new?about:blank`, { method: 'PUT' });
       const tab = (await response.json()) as DevToolsTarget;
       const second = await Page.connect(tab.webSocketDebuggerUrl);
       await slowDown(second);
@@ -275,15 +274,15 @@ export async function launchBrowser(): Promise<Target> {
         page: second,
         close: async () => {
           second.close();
-          await fetch(`http://127.0.0.1:${BROWSER_DEBUG_PORT}/json/close/${tab.id}`);
+          await fetch(`${devTools}/json/close/${tab.id}`);
         },
       };
     },
     stop: async () => {
       page.close();
       chromium.kill();
-      vite.kill();
-      await Promise.all([chromium.exited, vite.exited]);
+      await chromium.exited;
+      await vite.close();
       await sleep(300);
       await removeWhenFree(profile);
     },
@@ -317,17 +316,19 @@ export async function launchDesktop(dataDir?: string): Promise<Target> {
   if (process.platform !== 'win32') throw new Error('the desktop target needs Windows (WebView2)');
   if (!existsSync(DESKTOP_EXE)) throw new Error(`No release build at ${DESKTOP_EXE}. Run: bun tauri build --no-bundle`);
   requireCurrentBuild();
-  await requireFree(DESKTOP_DEBUG_PORT, 'test app');
-  const scratch = dataDir ? null : mkdtempSync(join(tmpdir(), 'axiomforge-e2e-desktop-'));
-  const dir = dataDir ?? join(scratch!, 'data');
+  // This launch's own, whatever data folder it is given.
+  const scratch = mkdtempSync(join(tmpdir(), 'axiomforge-e2e-desktop-'));
+  const dir = dataDir ?? join(scratch, 'data');
   mkdirSync(dir, { recursive: true });
   // Links the shell would open in the user's browser are logged here instead (main.rs open_externally).
-  const openLog = join(dir, '..', `opened-${Date.now()}.log`);
-  const savedDir = join(dir, '..', 'e2e-saved');
-  mkdirSync(savedDir, { recursive: true });
-  const folderPick = join(dir, '..', 'pick-folder.txt');
-  const menuLog = join(dir, '..', 'text-menus.log');
-  rmSync(menuLog, { force: true });
+  const openLog = join(scratch, 'opened.log');
+  const savedDir = join(scratch, 'e2e-saved');
+  mkdirSync(savedDir);
+  const folderPick = join(scratch, 'pick-folder.txt');
+  const menuLog = join(scratch, 'text-menus.log');
+  // The webview's data folder is inside the app's (main.rs data_dirs); WebView2 puts its profile there.
+  const profile = join(dir, 'webview', 'EBWebView');
+  rmSync(join(profile, 'DevToolsActivePort'), { force: true });
   const app = Bun.spawn([DESKTOP_EXE], {
     env: {
       ...process.env,
@@ -346,16 +347,17 @@ export async function launchDesktop(dataDir?: string): Promise<Target> {
   void app.exited.then((code) => (ended = `the app ended with exit code ${code} at ${new Date().toLocaleTimeString()}`));
   const recentOutput = () => [...output.map((read) => read()), ended].filter(Boolean).join('\n');
   const start = async () => {
-    const page = await startPage('desktop', DESKTOP_DEBUG_PORT, (url) => url.startsWith(DESKTOP_APP_URL), app, recentOutput);
+    const page = await startPage('desktop', () => devToolsPort(profile), (url) => url.startsWith(DESKTOP_APP_URL), app, recentOutput);
     parkWindow(app.pid);
     return page;
   };
   const page = await start().catch(async (error) => {
     app.kill();
     await app.exited;
-    if (scratch) await removeWhenFree(scratch);
+    await removeWhenFree(scratch);
     throw error;
   });
+  const port = devToolsPort(profile);
   return {
     platform: 'desktop',
     page,
@@ -363,7 +365,7 @@ export async function launchDesktop(dataDir?: string): Promise<Target> {
     folderPick,
     menuLog,
     dataDir: dir,
-    pageCount: async () => (await pageTargets(DESKTOP_DEBUG_PORT)).filter((t) => t.type === 'page').length,
+    pageCount: async () => (await pageTargets(port)).filter((t) => t.type === 'page').length,
     takeOpenedUrls: async () => {
       if (!existsSync(openLog)) return [];
       const urls = readFileSync(openLog, 'utf8').split(/\r?\n/).filter(Boolean);
@@ -400,9 +402,8 @@ export async function launchDesktop(dataDir?: string): Promise<Target> {
     stop: async () => {
       page.close();
       app.kill();
-      rmSync(openLog, { force: true });
       await app.exited;
-      if (scratch) await removeWhenFree(scratch);
+      await removeWhenFree(scratch);
     },
   };
 }
