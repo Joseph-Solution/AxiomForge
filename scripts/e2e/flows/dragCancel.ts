@@ -12,7 +12,7 @@ type Way = (page: Page, at: Point, node: string) => Promise<unknown>;
 const NAME = 'F93 Card';
 const CARD = `.board-node[aria-label="${NAME}"]`;
 
-const WAYS: Record<string, Way> = {
+export const WAYS: Record<string, Way> = {
   Escape: (page) => page.press('Escape'),
   'Ctrl+Z': (page) => page.press('z', CTRL),
   'the right button': async (page, at) => {

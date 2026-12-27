@@ -1770,6 +1770,7 @@ button:disabled {
 }
 
 .canvas-toolbar {
+  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1803,6 +1804,48 @@ button:disabled {
 .zoom-controls {
   display: flex;
   gap: 4px;
+  margin-left: auto;
+}
+
+/* Two buttons that look like one control. */
+.tool-switch {
+  display: flex;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.tool-switch button {
+  display: flex;
+  align-items: center;
+  color: var(--text);
+  background: transparent;
+  white-space: nowrap;
+}
+
+.tool-switch button[aria-pressed='true'] {
+  color: var(--accent-contrast);
+  background: var(--accent);
+}
+
+.tool-switch svg {
+  display: none;
+}
+
+/* A narrow board: the switch shows icons. "+ Add" takes what is left, or a second row if that is too little. */
+@container (max-width: 420px) {
+  .tool-switch .word {
+    display: none;
+  }
+  .tool-switch svg {
+    display: block;
+    margin: 2px 0;
+  }
+  .canvas-add {
+    flex: 1 1 0;
+    min-width: 5em;
+    max-width: max-content;
+  }
 }
 
 /* Fit is disabled until the cards are loaded: dimmed only if that takes a while, so a quick start doesn't flash. */
@@ -1835,6 +1878,18 @@ button:disabled {
 
 .canvas-viewport:active {
   cursor: grabbing;
+}
+
+.canvas-viewport.selecting {
+  cursor: crosshair;
+}
+
+.select-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  pointer-events: none;
 }
 
 .canvas-world {

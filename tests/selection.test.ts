@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { NO_GROUP, groupOnBoard, outlinedIds, toggled, togglesGroup } from '../src/canvas/selection';
+import { NO_GROUP, boxed, groupOnBoard, outlinedIds, selectsAll, toggled, togglesGroup, touched } from '../src/canvas/selection';
 
 const ids = (group: ReadonlySet<string>) => [...group].sort();
 
@@ -50,5 +50,47 @@ describe('selecting several cards', () => {
     expect(ids(outlinedIds(NO_GROUP, 'a', 'r'))).toEqual(['a', 'r']);
     expect(ids(outlinedIds(NO_GROUP, undefined, null))).toEqual([]);
     expect(ids(outlinedIds(new Set(['b', 'c']), 'a', 'r'))).toEqual(['b', 'c']);
+  });
+});
+
+describe('a box, and Ctrl+A', () => {
+  const card = (id: string, x: number, y: number, placed = true) => ({ id, x, y, w: 200, h: 76, placed });
+  const nodes = [card('a', 0, 0), card('b', 300, 0), card('auto', 0, 0, false)];
+
+  test('a box takes what it touches, drawn from any corner, and no automatic hub', () => {
+    expect(touched(nodes, { x: -10, y: -10 }, { x: 10, y: 10 })).toEqual(['a']);
+    // The far edges count too, and the second corner may be above and left of the first.
+    expect(touched(nodes, { x: 300, y: 90 }, { x: 200, y: 76 })).toEqual(['a', 'b']);
+    expect(touched(nodes, { x: 201, y: -10 }, { x: 299, y: 100 })).toEqual([]);
+    expect(touched(nodes, { x: 0, y: 77 }, { x: 500, y: 100 })).toEqual([]);
+    expect(touched(nodes, { x: -Infinity, y: -Infinity }, { x: Infinity, y: Infinity })).toEqual(['a', 'b']);
+  });
+
+  const result = (made: ReturnType<typeof boxed>) => made && [ids(made.ids), made.select];
+
+  test('two or more are the group, one is selected in the ordinary way, none ends the group', () => {
+    const group = new Set(['x', 'y']);
+    expect(result(boxed(group, ['a', 'b'], false, 'x'))).toEqual([['a', 'b'], undefined]);
+    expect(result(boxed(group, ['a'], false, 'x'))).toEqual([[], 'a']);
+    expect(result(boxed(group, [], false, 'x'))).toEqual([[], undefined]);
+  });
+
+  test('with Shift or Ctrl they are added to the group, or with none to the selected card', () => {
+    expect(result(boxed(new Set(['x', 'y']), ['a'], true, 'z'))).toEqual([['a', 'x', 'y'], undefined]);
+    expect(result(boxed(NO_GROUP, ['a'], true, 'z'))).toEqual([['a', 'z'], undefined]);
+    expect(result(boxed(NO_GROUP, ['a'], true, null))).toEqual([[], 'a']);
+    expect(result(boxed(NO_GROUP, ['a'], true, 'a'))).toEqual([[], 'a']);
+    // Nothing touched changes nothing.
+    expect(boxed(new Set(['x', 'y']), [], true, 'z')).toBeNull();
+  });
+
+  test('Ctrl+A or ⌘+A, on any keyboard layout, and no other key', () => {
+    const key = (keys: object) => ({ key: 'a', code: 'KeyA', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...keys });
+    expect(selectsAll(key({ ctrlKey: true }))).toBe(true);
+    expect(selectsAll(key({ metaKey: true }))).toBe(true);
+    expect(selectsAll(key({ ctrlKey: true, key: 'ф' }))).toBe(true);
+    for (const other of [{}, { ctrlKey: true, altKey: true }, { ctrlKey: true, shiftKey: true }, { ctrlKey: true, isComposing: true }, { ctrlKey: true, key: 'q', code: 'KeyA' }]) {
+      expect(selectsAll(key(other))).toBe(false);
+    }
   });
 });
