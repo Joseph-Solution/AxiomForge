@@ -17,6 +17,7 @@ export interface BoardActions {
   nodeMove: (event: PointerEvent<HTMLDivElement>) => void;
   nodeUp: (event: PointerEvent<HTMLDivElement>, node: BoardNode) => void;
   nodeKey: (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => void;
+  linkFrom: (node: BoardNode, handle: Element) => void;
   remove: (node: BoardNode) => void;
   showHidden: (hub: BoardNode) => void;
   expand: (edge: BoardEdge, at: Point) => void;
@@ -148,7 +149,7 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, fon
       onPointerUp={(e) => actions.nodeUp(e, node)}
       onDoubleClick={(e) => {
         // Two quick toggles are not an opening, and nor are two presses on the handle.
-        if (!togglesGroup(e) && !(e.target as Element).closest('.node-resize')) actions.open(node.id);
+        if (!togglesGroup(e) && !(e.target as Element).closest('.node-resize, .node-link')) actions.open(node.id);
       }}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >
@@ -175,6 +176,15 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, fon
         </button>
       )}
       {node.shape === 'card' && <span className="node-resize" aria-hidden="true" />}
+      {node.shape === 'card' && (
+        // A pointer's press and drag are the board's (useCardDrag.ts); a click with no pointer is a key's.
+        <button
+          className="node-link"
+          onClick={(e) => e.detail === 0 && actions.linkFrom(node, e.currentTarget)}
+          aria-label={`Link ${node.label} to another card`}
+          title="Drag onto a card to link to it"
+        />
+      )}
     </div>
   );
 });

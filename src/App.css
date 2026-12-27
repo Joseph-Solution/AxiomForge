@@ -1970,7 +1970,7 @@ button:disabled {
 }
 
 /* Under a pixel wide, and in the way: a click meant for the card would take it off the board. The menu has them. */
-.canvas-world.far :is(.node-remove, .node-resize, .hidden-badge, .expand) {
+.canvas-world.far :is(.node-remove, .node-resize, .node-link, .hidden-badge, .expand) {
   display: none;
 }
 
@@ -2120,7 +2120,7 @@ button:disabled {
 
 .canvas-world.far *,
 .board-node:is(:hover, :focus-within),
-.board-node:is(:hover, :focus-within) > .node-resize {
+.board-node:is(:hover, :focus-within) > :is(.node-resize, .node-link) {
   --zoom: inherit;
 }
 
@@ -2151,6 +2151,64 @@ button:disabled {
 .board-node:focus-within .node-resize {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* The link handle, at the middle of the bottom edge: the same size on the screen down to 50% zoom, and smaller
+   below that, or it would reach × and the resize handle of the smallest card. */
+.node-link {
+  --px: calc(1px / max(var(--zoom), 0.5));
+  pointer-events: none;
+  position: absolute;
+  left: calc(50% - 9 * var(--px));
+  bottom: calc(-9 * var(--px) - 1px); /* on the card's outer edge, past its border */
+  width: calc(18 * var(--px));
+  height: calc(18 * var(--px));
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  cursor: crosshair;
+  opacity: 0;
+}
+
+.node-link::after {
+  content: '';
+  position: absolute;
+  inset: calc(4 * var(--px));
+  background: var(--surface);
+  border: calc(1.5 * var(--px)) solid var(--accent);
+  border-radius: 999px;
+}
+
+.board-node:hover .node-link,
+.board-node:focus-within .node-link {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The line of a link being dragged, and the card it would link to. */
+.link-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.link-layer line {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.link-mark {
+  fill: color-mix(in srgb, var(--accent) 12%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.canvas-viewport:has(> .link-layer) {
+  cursor: crosshair;
 }
 
 .edge-label,
