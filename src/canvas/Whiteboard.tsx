@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom';
 import { getDisplayName } from '../core/tiptap';
 import type { Entity, ViewPlacement } from '../core/types';
-import { CANCEL_DRAG } from '../ui/cancelDrag';
+import { cancelDrag } from '../ui/cancelDrag';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
 import { ContextMenu } from '../ui/ContextMenu';
@@ -21,13 +21,14 @@ import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, 
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
-import { dataLoaded, hold, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
+import { dataLoaded, shownPlaces, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
-import { NO_GROUP, groupOnBoard, outlinedIds, toggled, togglesGroup, type Selection } from './selection';
+import { NO_GROUP, groupOnBoard, outlinedIds, toggled, type Selection } from './selection';
 import { ToolSwitch } from './ToolSwitch';
 import { useBoardViewport } from './useBoardViewport';
 import { useBoardTool, useBoxSelect } from './useBoxSelect';
+import { useCardDrag } from './useCardDrag';
 import type { Viewport } from '../ui/viewState';
 import { drawnArea, visibleBoard } from './visibleBoard';
 
@@ -57,17 +58,6 @@ interface WhiteboardProps {
   onGroup: (count: number) => void;
 }
 
-interface Drag {
-  id: string;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  origin: Point;
-  moved: boolean;
-  /** Pressed with Shift or Ctrl/⌘: a click, not a drag, then adds or takes out. */
-  toggles: boolean;
-}
-
 /** A right-click menu (docs/architecture/menus.md). */
 interface BoardMenu {
   /** What it is for, by its data-board-id; null: the board itself, at `at`. */
@@ -94,11 +84,9 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const shown = useMemo(() => shownPlaces(pending, dragged), [pending, dragged]);
   /** The card, label or loop that has the keyboard focus, or holds what has it. */
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const drag = useRef<Drag | null>(null);
   /** The right button has called a drag off: its press opens no menu. */
   const rightSpent = useRef(false);
   const [menu, setMenu] = useState<BoardMenu | null>(null);
-  const latest = useLatest({ onError });
 
   // Fresh data has what had landed. Adjusted during render, so the board never draws a stale position for a frame.
   const [prunedFor, setPrunedFor] = useState(data);
@@ -137,13 +125,12 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
   const drawn = useMemo(() => {
     if (!board) return null;
-    const keep = new Set(shown.keys());
-    if (focusedId) keep.add(focusedId);
+    const keep = new Set([dragged?.id, focusedId].filter((id) => id != null));
     return visibleBoard(board, nodesById, { left, top, right, bottom }, keep);
-  }, [board, nodesById, left, top, right, bottom, shown, focusedId]);
+  }, [board, nodesById, left, top, right, bottom, dragged?.id, focusedId]);
 
   // A large board zoomed far out is painted (docs/architecture/canvas.md#zoomed-far-out). Only what is being used is
-  // an element over it: the piece under the pointer, the focused one, the dragged one and the one with the menu. So
+  // an element over it: the piece under the pointer (a drag holds on to it), the focused one and the one with the menu. So
   // a click, a drag, a key or a menu is what it is on the elements.
   const [canPaint, setCanPaint] = useState(true);
   const cannotPaint = useCallback(() => setCanPaint(false), []);
@@ -152,8 +139,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const menuId = menu?.id ?? null;
   const elements = useMemo(() => {
     if (!drawn || !far) return drawn;
-    return onlyPieces(drawn, new Set([...shown.keys(), ...[pointedId, focusedId, menuId].filter((id) => id !== null)]));
-  }, [drawn, far, shown, pointedId, focusedId, menuId]);
+    return onlyPieces(drawn, new Set([dragged?.id, pointedId, focusedId, menuId].filter((id) => id != null)));
+  }, [drawn, far, dragged?.id, pointedId, focusedId, menuId]);
 
   /**
    * Every change to the board is one write and one undo step (docs/architecture/undo.md). A step
@@ -161,6 +148,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
    */
   const place = useCallback(
     (changes: PlacementChange[], text: { label: string; what: string }, { toast = false } = {}) => {
+      if (drag.current) cancelDrag(); // a card drag must not write over this, or after it. A box holds no card
       const written = graphStore.setPlacements(viewId!, changes);
       onUndoable(placementStep(graphStore, viewId!, changes, written, text), written, { toast });
       return written.catch((error: unknown) => {
@@ -169,6 +157,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         throw new UserNotice(`A card is no longer on the board, so ${text.what} wasn’t saved.`);
       });
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drag is a ref, declared below: the same one for good
     [viewId, onUndoable],
   );
   /**
@@ -196,54 +185,13 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
 
   // ------------------------------------------------------------ nodes: drag, click
-  /** Ends the drag or the box in progress, with nothing written or selected. False if there was neither. */
-  const callOff = useCallback(() => {
-    const boxEnded = cancelBox();
-    if (!drag.current) return boxEnded;
-    drag.current = null;
-    setDragged(null);
-    return true;
-  }, [cancelBox]);
-
-  // What else calls a drag off (docs/architecture/canvas.md#calling-a-drag-off).
-  useEffect(() => {
-    let escapeSpent = false;
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      escapeSpent = callOff() || (escapeSpent && event.repeat);
-      if (!escapeSpent) return;
-      event.preventDefault();
-      event.stopPropagation(); // nor a rename or a menu with the focus
-    };
-    const onRight = (event: Event) => {
-      if (rightSpent.current && event.type === 'contextmenu') {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      rightSpent.current = false; // a new press asks as usual
-    };
-    const onLost = (event: globalThis.PointerEvent) => {
-      if (drag.current?.pointerId === event.pointerId) callOff();
-    };
-    const onAsked = (event: Event) => {
-      if (callOff()) event.preventDefault();
-    };
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('pointerdown', onRight, true);
-    window.addEventListener('contextmenu', onRight, true);
-    // Follows a cancelled pointer too. Heard on the window: a card taken out of the page mid-drag tells the document.
-    window.addEventListener('lostpointercapture', onLost);
-    window.addEventListener('blur', callOff);
-    window.addEventListener(CANCEL_DRAG, onAsked);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('pointerdown', onRight, true);
-      window.removeEventListener('contextmenu', onRight, true);
-      window.removeEventListener('lostpointercapture', onLost);
-      window.removeEventListener('blur', callOff);
-      window.removeEventListener(CANCEL_DRAG, onAsked);
-    };
-  }, [callOff]);
+  /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
+  const toggle = (id: string) => choose(toggled(members, id, selectedCard));
+  const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp } = useCardDrag({
+    ...{ viewId, zoom: viewport.k, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
+    // A plain click ends the group now, not when its selection has been read.
+    onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
+  });
 
   // Bubbling: an Escape that calls a drag off or closes a menu never gets here.
   useEffect(() => {
@@ -254,63 +202,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
   }, [endGroup]);
-
-  /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
-  const toggle = (id: string) => choose(toggled(members, id, selectedCard));
-
-  const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
-    callOff(); // a second finger on another card
-    element.setPointerCapture(event.pointerId);
-    drag.current = {
-      id: node.id,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      origin: { x: node.x, y: node.y },
-      moved: false,
-      toggles: togglesGroup(event),
-    };
-  };
-  const onNodeDown = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
-    event.stopPropagation();
-    takeHold(event, node, event.currentTarget);
-  };
-  const onNodeMove = (event: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current;
-    if (!d || d.pointerId !== event.pointerId) return;
-    // The right button pressed too. (A release that never came is a lost capture: the browser says so first.)
-    if (event.buttons & 2) return void (rightSpent.current = callOff());
-    const dx = (event.clientX - d.startX) / viewport.k;
-    const dy = (event.clientY - d.startY) / viewport.k;
-    if (!d.moved && Math.hypot(dx, dy) * viewport.k < 4) return;
-    d.moved = true;
-    setDragged({ id: d.id, at: { x: d.origin.x + dx, y: d.origin.y + dy } });
-  };
-  const onNodeUp = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
-    const d = drag.current;
-    if (!d || d.pointerId !== event.pointerId) return;
-    drag.current = null;
-    setDragged(null);
-    if (!d.moved) return d.toggles ? toggle(node.id) : onSelect(node.id);
-    const x = Math.round(d.origin.x + (event.clientX - d.startX) / viewport.k);
-    const y = Math.round(d.origin.y + (event.clientY - d.startY) / viewport.k);
-    // Dragged back where it was: nothing to write, and no undo step that changes nothing.
-    if (node.placed && x === d.origin.x && y === d.origin.y) return;
-    const stored = data?.placements.find((p) => p.entityId === node.id);
-    // Dragging an automatic hub pins it: from now on it has its own placement.
-    const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
-    // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
-    const write = place([{ entityId: node.id, placement, only: ['at'], adds: node.hideOnRemove }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` });
-    setPending((current) => hold(current, node.id, 'at', { x, y }, write));
-    write.then(
-      () => setPending((current) => writeLanded(current, write)),
-      (error: unknown) => {
-        setPending((current) => writeFailed(current, write)); // back to where the store has it
-        latest.current.onError(error);
-      },
-    );
-  };
 
   /**
    * × / Delete: take a card or hub off the board (the entity itself is kept), with Undo. Undo puts

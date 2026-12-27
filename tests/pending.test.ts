@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { dataLoaded, hold, shownPlaces, writeFailed, writeLanded, type Pending } from '../src/canvas/pending';
+import { dataLoaded, hold, holdAll, shownPlaces, writeFailed, writeLanded, type Pending } from '../src/canvas/pending';
 
 const none: Pending = new Map();
 const one = { x: 1, y: 1 };
@@ -50,12 +50,23 @@ describe('what a board shows before it is loaded', () => {
 
   test('a drag shows over a pending move, and calling it off leaves that move', () => {
     const pending = hold(none, 'card', 'at', one, first);
-    expect(shownPlaces(pending, { id: 'card', at: two }).get('card')).toEqual(two);
+    expect(shownPlaces(pending, { id: 'card', places: new Map([['card', two]]) }).get('card')).toEqual(two);
     expect(shown(pending)).toEqual(one);
     // The move failing during the drag: the drag still shows, and calling it off gives the stored place.
     const failed = writeFailed(pending, first);
-    expect(shownPlaces(failed, { id: 'card', at: two }).get('card')).toEqual(two);
+    expect(shownPlaces(failed, { id: 'card', places: new Map([['card', two]]) }).get('card')).toEqual(two);
     expect(shown(failed)).toBeUndefined();
+  });
+
+  test('one write holds many cards: each shows its place, a drag of several shows over them, and they go together', () => {
+    const before = hold(none, 'b', 'size', { width: 300 }, first);
+    const held = holdAll(before, 'at', new Map([['a', one], ['b', two]]), second);
+    expect([...shownPlaces(held, null)]).toEqual([['b', two], ['a', one]]);
+    expect(held.get('b')?.size?.value).toEqual({ width: 300 });
+    expect(before.get('a')).toBeUndefined();
+    expect([...shownPlaces(held, { id: 'a', places: new Map([['a', two], ['c', one]]) }).values()]).toEqual([two, two, one]);
+    expect([...shownPlaces(writeFailed(held, second), null)]).toEqual([]);
+    expect(dataLoaded(writeLanded(held, second)).has('a')).toBe(false);
   });
 
   test('other cards are left alone', () => {

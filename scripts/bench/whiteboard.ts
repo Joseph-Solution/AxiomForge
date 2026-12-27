@@ -1,4 +1,4 @@
-// How long the whiteboard takes to open, drag, pan, zoom and draw a box as it grows, zoomed in and with everything in
+// How long the whiteboard takes to open, drag one card or all of them, pan, zoom and draw a box as it grows, zoomed in and with everything in
 // view: the median and the slowest steps (P95). Results: docs/architecture/canvas.md (Large boards).
 //
 //   bun run bench:board                  # 1,000, 5,000 and 10,000 cards, each with twice as many connections, in a browser
@@ -10,7 +10,7 @@
 import { launchBrowser, launchDesktop, type Platform } from '../e2e/targets';
 import { reload, waitReady } from '../e2e/flows';
 import { COLUMN, ROW, VIEW_ID, boardRows } from '../e2e/boardRows';
-import { sleep, type Page } from '../e2e/cdp';
+import { CTRL, sleep, type Page } from '../e2e/cdp';
 
 type Rows = ReturnType<typeof boardRows>;
 /** Enough steps for a P95; a board that is very slow stops at the time limit, with a third of them. */
@@ -122,7 +122,9 @@ async function measureBoard(page: Page, viewId: string, cards: number): Promise<
     return times;
   };
   let drags = 0;
-  const drag = async () => {
+  /** Drags one card, or with `all`, after Ctrl+A, every card, and takes that back with Ctrl+Z. */
+  const drag = async (all = false) => {
+    if (all) await page.press('a', CTRL);
     const moved = await page.evaluate<number>(MOVED(viewId));
     const v = await view();
     // The card nearest to the middle of the view, or one to its left for each drag before: those have moved theirs.
@@ -152,8 +154,19 @@ async function measureBoard(page: Page, viewId: string, cards: number): Promise<
     await sleep(1600);
     const after = await view();
     if (after.x !== v.x || after.y !== v.y) throw new Error('the drag moved the board, not a card');
-    if ((await page.evaluate<number>(MOVED(viewId))) !== moved + 1) throw new Error('the drag moved no card, or more than one');
-    return { times, pause: await page.evaluate<number>('window.__pause') };
+    const now = await page.evaluate<number>(MOVED(viewId));
+    if (all ? now < cards * 0.9 : now !== moved + 1) throw new Error(`the drag moved ${now - moved} cards`);
+    const pause = await page.evaluate<number>('window.__pause');
+    if (all) {
+      await page.press('z', CTRL);
+      for (let i = 0; (await page.evaluate<number>(MOVED(viewId))) !== moved; i++) {
+        if (i === 100) throw new Error('Ctrl+Z did not take the move of all back');
+        await sleep(200);
+      }
+      await sleep(1000);
+      await page.press('Escape'); // the group
+    }
+    return { times, pause };
   };
   /** Draws a box from an empty spot of the view across the rest of it, and calls it off: nothing is selected. */
   const box = async () => {
@@ -194,7 +207,8 @@ async function measureBoard(page: Page, viewId: string, cards: number): Promise<
     const zoomed = await steps((i) => page.wheel(middle, i % 20 < 10 ? 20 : -20, 2));
     const elements = await page.evaluate<number>(`document.querySelectorAll('.canvas-world *').length`);
     const boxed = await box();
-    console.log(`| ${cards} | ${where}, ${(v.k * 100).toFixed(1)}% | ${spread(opened)} | ${spread(dragged.times)} | ${dragged.pause.toFixed(0)} | ${spread(panned)} | ${spread(zoomed)} | ${boxed ? spread(boxed) : '—'} | ${elements} |`);
+    const together = await drag(true);
+    console.log(`| ${cards} | ${where}, ${(v.k * 100).toFixed(1)}% | ${spread(opened)} | ${spread(dragged.times)} | ${dragged.pause.toFixed(0)} | ${spread(panned)} | ${spread(zoomed)} | ${boxed ? spread(boxed) : '—'} | ${spread(together.times)} | ${together.pause.toFixed(0)} | ${elements} |`);
   };
   await measure('zoomed in');
   await page.click('.zoom-controls button', 'Fit');
@@ -214,7 +228,7 @@ try {
   await waitReady(target.page);
   const viewId = await target.page.evaluate<string>(VIEW_ID[platform]);
   console.log(`${platform}; ms, median / P95`);
-  console.log('| Cards | View | Open | Drag a card | Pause after the drop | Pan | Zoom | Box | Elements |\n| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  console.log('| Cards | View | Open | Drag a card | Pause after the drop | Pan | Zoom | Box | Drag all | Pause after that drop | Elements |\n| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   // Smallest first: a board is put over the one before it.
   for (const cards of (sizes.length > 0 ? sizes : [1000, 5000, 10000]).sort((a, b) => a - b)) await measureBoard(target.page, viewId, cards);
 } finally {

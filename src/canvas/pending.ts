@@ -21,15 +21,21 @@ interface Held<T> {
 type PendingCard = { readonly [P in PlacementPart]?: Held<PartValues[P]> };
 export type Pending = ReadonlyMap<string, PendingCard>;
 
-/** The card a drag has hold of, and where. */
+/** The cards a drag has hold of, and where; `id` is the one under the pointer. */
 export interface Dragged {
   id: string;
-  at: Point;
+  places: ReadonlyMap<string, Point>;
 }
 
 /** A write has been asked for: the card shows what it sets from here on, over an earlier write's. */
-export function hold<P extends PlacementPart>(pending: Pending, id: string, part: P, value: PartValues[P], write: object): Pending {
-  return new Map(pending).set(id, { ...pending.get(id), [part]: { value, write } });
+export const hold = <P extends PlacementPart>(pending: Pending, id: string, part: P, value: PartValues[P], write: object): Pending =>
+  holdAll(pending, part, [[id, value]], write);
+
+/** `hold` for the many cards of one write, with one copy of the map however many there are. */
+export function holdAll<P extends PlacementPart>(pending: Pending, part: P, values: Iterable<readonly [string, PartValues[P]]>, write: object): Pending {
+  const next = new Map(pending);
+  for (const [id, value] of values) next.set(id, { ...next.get(id), [part]: { value, write } });
+  return next;
 }
 
 export const writeLanded = (pending: Pending, write: object) => each(pending, (held) => (held.write === write ? { ...held, landed: true } : held));
@@ -41,7 +47,7 @@ export const dataLoaded = (pending: Pending) => each(pending, (held) => (held.la
 export function shownPlaces(pending: Pending, dragged: Dragged | null): ReadonlyMap<string, Point> {
   const places = new Map<string, Point>();
   for (const [id, { at }] of pending) if (at) places.set(id, at.value);
-  if (dragged) places.set(dragged.id, dragged.at);
+  for (const [id, at] of dragged?.places ?? []) places.set(id, at);
   return places;
 }
 
