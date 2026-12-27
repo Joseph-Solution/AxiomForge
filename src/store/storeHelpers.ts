@@ -23,6 +23,7 @@ import {
   type JsonValue,
   type ListEntitiesFilter,
   type ListSummariesFilter,
+  type PlacementPart,
   type PlacementWrite,
   type RoleWithTarget,
   type StateCheck,
@@ -90,10 +91,21 @@ export function storedPlacement(p: ViewPlacement): ViewPlacement {
   };
 }
 
-export function samePlacement(a: ViewPlacement | null, b: ViewPlacement | null): boolean {
+const PART_FIELDS = { at: ['x', 'y'], size: ['width', 'height'], style: ['styleJson'] } as const;
+export const PLACEMENT_PARTS = Object.keys(PART_FIELDS) as PlacementPart[];
+
+export function samePlacement(a: ViewPlacement | null, b: ViewPlacement | null, parts: readonly PlacementPart[] = PLACEMENT_PARTS): boolean {
   if (!a || !b) return a === b;
   const [x, y] = [storedPlacement(a), storedPlacement(b)];
-  return x.x === y.x && x.y === y.y && x.width === y.width && x.height === y.height && x.styleJson === y.styleJson;
+  return parts.every((part) => PART_FIELDS[part].every((field) => x[field] === y[field]));
+}
+
+/** What a write leaves stored where `before` was: with `only`, the other parts stay. */
+function writtenOver(before: ViewPlacement | null, next: ViewPlacement, only?: readonly PlacementPart[]): ViewPlacement {
+  const to = storedPlacement(next);
+  if (!before || !only) return to;
+  const set = only.flatMap((part) => PART_FIELDS[part].map((field) => [field, to[field]]));
+  return { ...storedPlacement(before), ...Object.fromEntries(set) };
 }
 
 export function listQuery({ kind, search = '' }: ListEntitiesFilter): SummaryQuery {
@@ -297,20 +309,21 @@ export async function putPlacements(
 ): Promise<Array<ViewPlacement | null>> {
   // Two reads and the commit, however many cards (each is an IPC call on desktop).
   const before = await tx.getPlacements(viewId, writes.map((w) => w.entityId));
-  const placed = writes.filter((w) => w.placement).map((w) => w.entityId);
-  const existing = await tx.existingIds(placed);
+  const needed = writes.filter((w) => w.placement || w.expect !== undefined).map((w) => w.entityId);
+  const existing = await tx.existingIds(needed);
   const changed: string[] = [];
   for (const [i, w] of writes.entries()) {
     const check = w.expect !== undefined;
-    if (check && !samePlacement(before[i], w.expect ?? null)) changed.push(w.entityId);
-    else if (w.placement && !existing.has(w.entityId)) {
+    const only = w.placement ? w.only : undefined;
+    if (check && !samePlacement(before[i], w.expect ?? null, only)) changed.push(w.entityId);
+    else if ((w.placement || check) && !existing.has(w.entityId)) {
       if (!check) throw new EntityNotFoundError(w.entityId);
       changed.push(w.entityId);
-    }
+    } else if (only && !w.adds && !before[i]) changed.push(w.entityId); // a change to a card that isn't there
   }
   if (changed.length > 0) throw new StateChangedError(changed);
-  for (const w of writes) {
-    if (w.placement) tx.putPlacement(storedPlacement(w.placement));
+  for (const [i, w] of writes.entries()) {
+    if (w.placement) tx.putPlacement(writtenOver(before[i], w.placement, w.only));
     else await tx.deletePlacement(viewId, w.entityId);
     tx.putPlacementStamp(viewId, w.entityId, stamp);
   }
