@@ -1,23 +1,42 @@
-// Whether a request to switch the view, or to open an entity, still stands. It saves and reads before it
-// happens, and meanwhile the user can ask for something else, or type. No React: tests/switchIntent.test.ts.
+// Whether a request to switch the view, or for an entity, still stands. It saves and reads before it happens,
+// and meanwhile the user can ask for something else, or type. No React: tests/switchIntent.test.ts.
 
 export class SwitchIntent {
-  /** The newest request, while it stands. `opens`: what it opens in the editor; null to switch the view. */
-  private standing: { opens: string | null } | null = null;
+  /** The newest switch of the view, while it stands. */
+  private view: object | null = null;
+  /** The newest request for an entity, while it stands. `opens`: it switches the view too. */
+  private entity: { id: string | null; opens: boolean } | null = null;
 
-  /** A new request: only the last one counts. The returned check says whether this one still stands. */
+  /**
+   * A switch of the view (null), or an entity opened in a view (its id; '' for a new one, which has none yet).
+   * Only the last one counts. The returned check says whether this one still stands.
+   */
   ask(opens: string | null = null): () => boolean {
-    const request = (this.standing = { opens });
-    return () => this.standing === request;
+    if (opens !== null) return this.askFor(opens, true);
+    if (this.entity?.opens) this.entity = null;
+    const request = (this.view = {});
+    return () => this.view === request;
   }
 
-  /** An edit in the center: calls off a switch of the view. Opening goes ahead: the edit is in another entity. */
+  /** An entity selected where it is shown: it replaces an older request for an entity, not a switch of the view. */
+  select(id: string): () => boolean {
+    return this.askFor(id, false);
+  }
+
+  private askFor(id: string, opens: boolean): () => boolean {
+    if (opens) this.view = null;
+    const request = (this.entity = { id, opens });
+    return () => this.entity === request;
+  }
+
+  /** An edit in the center: calls off a switch of the view. An entity asked for goes ahead: the edit is in another one. */
   typed = (): void => {
-    if (this.standing?.opens === null) this.standing = null;
+    this.view = null;
   };
 
-  /** An edit in the Inspector, in `id`: calls off a switch of the view, and the opening of `id`. */
+  /** An edit in the Inspector, in `id`: calls off a switch of the view, and a request for `id`. */
   typedInInspector = (id: string): void => {
-    if ((this.standing?.opens ?? id) === id) this.standing = null;
+    this.view = null;
+    if (this.entity?.id === id) this.entity = null;
   };
 }

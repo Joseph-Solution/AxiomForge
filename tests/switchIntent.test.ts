@@ -55,3 +55,42 @@ describe('a request to open an entity', () => {
     expect(view()).toBe(true);
   });
 });
+
+describe('quick requests for several entities', () => {
+  test('the newest wins, whether it selects or opens', () => {
+    const intent = new SwitchIntent();
+    const first = intent.select('a');
+    const second = intent.select('b');
+    expect(first()).toBe(false);
+    const opened = intent.ask('a');
+    expect(second()).toBe(false);
+    const third = intent.select('b');
+    expect(opened()).toBe(false);
+    expect(third()).toBe(true);
+    // A new one has no id yet.
+    const created = intent.ask('');
+    expect(third()).toBe(false);
+    intent.select('a');
+    expect(created()).toBe(false);
+  });
+
+  test('a selection and a switch of the view both stand, whichever came first', () => {
+    const intent = new SwitchIntent();
+    const view = intent.ask();
+    const selected = intent.select('a');
+    expect(view()).toBe(true);
+    const later = intent.ask();
+    expect(selected()).toBe(true);
+    expect(later()).toBe(true);
+  });
+
+  test('a selection gives way to typing in that one in the Inspector, not to typing elsewhere', () => {
+    const intent = new SwitchIntent();
+    const asked = intent.select('a');
+    intent.typed();
+    intent.typedInInspector('b');
+    expect(asked()).toBe(true);
+    intent.typedInInspector('a');
+    expect(asked()).toBe(false);
+  });
+});

@@ -7,12 +7,14 @@ import { clearedFor, type SearchOptions } from '../search/searchOptions';
 import { graphStore } from '../store';
 import { activatedStep, deletedStep, pinnedStep, quoted } from '../ui/entitySteps';
 import { UserNotice } from '../ui/notice';
+import type { SwitchIntent } from '../ui/switchIntent';
 import { isRefusal, type RecordUndo, type UndoHistory } from '../ui/undoHistory';
 import type { CenterView } from '../ui/viewState';
 import { folderRefusal } from './useFolderActions';
 import type { Toast } from './useNotifications';
 
 interface EntityActionsOptions {
+  intent: SwitchIntent;
   pendingSaved: () => Promise<boolean>;
   history: UndoHistory;
   offerUndo: RecordUndo;
@@ -31,6 +33,7 @@ interface EntityActionsOptions {
 
 export function useEntityActions(options: EntityActionsOptions) {
   const {
+    intent,
     pendingSaved,
     history,
     offerUndo,
@@ -49,6 +52,7 @@ export function useEntityActions(options: EntityActionsOptions) {
 
   const create = useCallback(
     async (kind: 'note' | 'relation', folderId: string | null = null) => {
+      const stillAsked = intent.ask(''); // the new one is opened, unless another is asked for meanwhile
       if (!(await pendingSaved())) return;
       try {
         // Filled in once the write says the id: an undo waits for the write, so it has it by then.
@@ -63,15 +67,18 @@ export function useEntityActions(options: EntityActionsOptions) {
         if (folderId) setFolderOpen(folderId, true);
         setSearch(clearedFor);
         setShowTrash(false);
-        setCenterView('editor'); // a new entity is for typing into
-        setJustCreatedId(entity.id);
-        setSelectedEntity(await graphStore.getEntity(entity.id));
+        const fresh = await graphStore.getEntity(entity.id);
+        if (stillAsked()) {
+          setCenterView('editor'); // a new entity is for typing into
+          setJustCreatedId(entity.id);
+          setSelectedEntity(fresh);
+        }
         await refresh();
       } catch (e) {
         reportError(folderId ? folderRefusal(e, 'That folder') : e);
       }
     },
-    [history, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],
+    [history, intent, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],
   );
 
   const remove = useCallback(
