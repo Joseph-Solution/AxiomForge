@@ -61,7 +61,8 @@ export function addedMemberStep(store: Store, slot: LinkRoleInput & { id: string
     what: `adding ${quoted(name)}`,
     ids: [slot.relationId, slot.targetId],
     undo: async () => {
-      await store.unlinkRole(slot.id, { expect: { roleName: slot.roleName }, undoingAdd: true, deleteTarget: madeTarget });
+      const { roleName, targetId, targetBlockId = null } = slot;
+      await store.unlinkRole(slot.id, { expect: { roleName, targetId, targetBlockId }, undoingAdd: true, deleteTarget: madeTarget });
     },
     redo: async () => {
       await store.linkRole({ ...slot, undoing: true, restoreTarget: madeTarget });

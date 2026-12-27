@@ -2,6 +2,8 @@
 
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { drawnLinkStep } from '../canvas/linkCards';
+import { DEFAULT_ROLE } from '../inspector/connections';
+import { addedMemberStep } from '../inspector/memberSteps';
 import { newId } from '../core/id';
 import type { Entity, EntitySummary } from '../core/types';
 import type { TrashItem } from '../list/trash';
@@ -33,6 +35,8 @@ export interface DrawLink {
   targetId: string;
   sourceName: string;
   targetName: string;
+  /** The target is a relation's hub: the source becomes a member of that relation. */
+  toHub?: boolean;
   /** Whether it is still to be selected (e.g. no card group was made meanwhile). */
   keeps?: () => boolean;
 }
@@ -199,21 +203,27 @@ export function useEntityActions(options: EntityActionsOptions) {
   );
 
   const linkCards = useCallback(
-    async ({ viewId, sourceId, targetId, sourceName, targetName, keeps }: DrawLink) => {
-      const id = newId();
+    async ({ viewId, sourceId, targetId, sourceName, targetName, toHub, keeps }: DrawLink) => {
+      const id = toHub ? targetId : newId();
       const asked = intent.select(id);
       const stillAsked = () => asked() && (!keeps || keeps());
       const existed = new Error('Already linked');
-      const write = graphStore.createDrawnLink({ id, viewId, sourceId, targetId });
+      const slot = toHub ? { id: newId(), relationId: targetId, targetId: sourceId, roleName: DEFAULT_ROLE } : null;
+      const write = slot
+        ? graphStore.linkRole({ ...slot, keepExisting: true }).then((r) => ({ relationId: targetId, created: r.id === slot.id }))
+        : graphStore.createDrawnLink({ id, viewId, sourceId, targetId }).then((r) => ({ relationId: r.relation.id, created: r.created }));
       const created = write.then((r) => {
         if (!r.created) throw existed;
       });
-      offerUndo(drawnLinkStep(graphStore, { relationId: id, sourceId, targetId }, { source: sourceName, target: targetName }), created);
+      const step = slot
+        ? addedMemberStep(graphStore, slot, sourceName, null)
+        : drawnLinkStep(graphStore, { relationId: id, sourceId, targetId }, { source: sourceName, target: targetName });
+      offerUndo(step, created);
       try {
         const result = await write;
-        if (!result.created) showToast({ message: `${quoted(sourceName)} is already linked to ${quoted(targetName)}.` });
+        if (!result.created) showToast({ message: `${quoted(sourceName)} is already ${slot ? 'in' : 'linked to'} ${quoted(targetName)}.` });
         if (stillAsked() && (await pendingSaved()) && stillAsked()) {
-          const fresh = await graphStore.getEntity(result.relation.id);
+          const fresh = await graphStore.getEntity(result.relationId);
           if (fresh && fresh.deletedAt == null && stillAsked()) setSelectedEntity(fresh);
         }
       } catch (e) {

@@ -256,12 +256,20 @@ export interface LinkRoleInput {
    * Trash comes back in the same write, as restoreEntity does. One that is active is left as it is.
    */
   restoreTarget?: boolean;
+  /**
+   * The member is added once: if it has a slot for the whole entity already, under whatever role, that slot is
+   * returned and nothing is written.
+   */
+  keepExisting?: boolean;
 }
 
 /** What an undo or redo of a slot expects to find (docs/architecture/undo.md), as StateCheck does for entities. */
 export interface RoleCheck {
-  /** `'present'`: the slot exists; `{ roleName }`: it exists, in an active relation, with this name. */
-  expect?: 'present' | { roleName: string };
+  /**
+   * `'present'`: the slot exists; `{ roleName }`: it exists, in an active relation, with this name, and with the
+   * member and block given (`targetBlockId` null: the whole entity).
+   */
+  expect?: 'present' | { roleName: string; targetId?: string; targetBlockId?: string | null };
 }
 
 export interface SetPinnedOptions {

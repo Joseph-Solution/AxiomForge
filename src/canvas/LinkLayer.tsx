@@ -10,7 +10,7 @@ export interface LinkLine {
   sourceId: string;
   /** The pointer, in screen pixels from the board's top left corner. */
   at: Point;
-  /** The card that letting go would link to, as useCardDrag.ts found it. */
+  /** The card or hub that letting go would link to, as useCardDrag.ts found it. */
   targetId?: string;
 }
 
