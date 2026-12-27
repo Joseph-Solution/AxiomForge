@@ -10,8 +10,8 @@ interface FarLayerProps {
   drawn: DrawnBoard;
   viewport: Viewport;
   size: { width: number; height: number };
-  selectedId: string | null;
-  focusId: string | null;
+  /** Outlined: the group, or the selection. */
+  outlined: ReadonlySet<string>;
   /** The page can't paint: the board goes back to elements. */
   onUnavailable: () => void;
 }
@@ -22,7 +22,7 @@ function readColours(element: Element): FarColours {
   return { surface: token('--surface'), line: token('--text-muted'), text: token('--text'), relation: token('--relation'), accent: token('--accent'), font: style.fontFamily };
 }
 
-export const FarLayer = memo(function FarLayer({ drawn, viewport, size, selectedId, focusId, onUnavailable }: FarLayerProps) {
+export const FarLayer = memo(function FarLayer({ drawn, viewport, size, outlined, onUnavailable }: FarLayerProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   /** Raised when the same board must be painted again: another theme, another screen, or a canvas that lost its contents. */
   const [look, setLook] = useState(0);
@@ -50,8 +50,8 @@ export const FarLayer = memo(function FarLayer({ drawn, viewport, size, selected
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     if (colours.current?.look !== look) colours.current = { look, read: readColours(canvas) };
-    paintBoard(ctx, drawn, viewport, size, ratio, colours.current.read, (id) => id === selectedId || id === focusId);
-  }, [drawn, viewport, size, selectedId, focusId, look, onUnavailable]);
+    paintBoard(ctx, drawn, viewport, size, ratio, colours.current.read, (id) => outlined.has(id));
+  }, [drawn, viewport, size, outlined, look, onUnavailable]);
 
   return <canvas ref={ref} className="canvas-far" style={{ width: size.width, height: size.height }} role="img" aria-label="The whiteboard, zoomed far out" />;
 });

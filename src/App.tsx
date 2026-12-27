@@ -65,6 +65,9 @@ export default function App() {
   const revealCount = useRef(0);
   /** Show on the whiteboard, asked for in the list: until something else is selected, or the view is switched. */
   const [toShow, setToShow] = useState<ShowRequest | null>(null);
+  /** The whiteboard's group of cards (canvas/selection.ts): each ordinary selection ends it; the Inspector counts it. */
+  const [picks, setPicks] = useState(0);
+  const [groupCount, setGroupCount] = useState(0);
   const filters = useLatest({ search, kindFilter });
   const selectedId = selected?.id ?? null;
   // Updated together with `selected` (not during render) so refresh() never sees a stale id.
@@ -73,6 +76,7 @@ export default function App() {
   const setSelectedEntity = useCallback((entity: Entity | null) => {
     selectedIdRef.current = entity?.id ?? null;
     setSelected(entity);
+    if (entity) setPicks((n) => n + 1); // one deleted only drops out
     setFocusId(null);
     setToShow(null);
   }, []);
@@ -355,6 +359,8 @@ export default function App() {
               onError={reportError}
               onUndoable={offerUndo}
               show={toShow}
+              picks={picks}
+              onGroup={setGroupCount}
             />
           </LazyBoundary>
         ) : selected ? (
@@ -380,6 +386,7 @@ export default function App() {
       <InspectorPanel
         selected={selected}
         editorOpen={centerView === 'editor'}
+        groupCount={groupCount}
         focusId={focusId}
         onEdit={intent.typedInInspector}
         onInspect={(id) => void inspect(id)}

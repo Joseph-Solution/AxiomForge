@@ -31,6 +31,7 @@ const KEYS: Record<string, { code: string; keyCode: number }> = {
   F2: { code: 'F2', keyCode: 113 },
   F10: { code: 'F10', keyCode: 121 },
   ContextMenu: { code: 'ContextMenu', keyCode: 93 },
+  ' ': { code: 'Space', keyCode: 32 },
   a: { code: 'KeyA', keyCode: 65 },
   z: { code: 'KeyZ', keyCode: 90 },
   f: { code: 'KeyF', keyCode: 70 },

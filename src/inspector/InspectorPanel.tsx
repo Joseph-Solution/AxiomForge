@@ -49,10 +49,12 @@ interface InspectorPanelProps {
   onOpenLink: (link: OpenLinkDetail) => void;
   onError: (error: unknown) => void;
   onUndoable: RecordUndo;
+  /** Cards selected together on the whiteboard; with any, their count is all that shows. */
+  groupCount: number;
 }
 
 export function InspectorPanel(props: InspectorPanelProps) {
-  const { selected, editorOpen, focusId, onInspect, onOpen, onError } = props;
+  const { selected, editorOpen, focusId, onInspect, onOpen, onError, groupCount } = props;
   const focused = focusId != null && focusId !== selected?.id;
   const inspectedId = focused ? focusId : (selected?.id ?? null);
   const data = useGraphQuery(inspectedId, loadInspected, onError);
@@ -63,8 +65,12 @@ export function InspectorPanel(props: InspectorPanelProps) {
   const retryEntityEditor = useCallback(() => setEntityEditor(() => lazy(loadEntityEditor)), []);
 
   return (
-    <aside className="pane inspector-pane" aria-label="Inspector">
+    // The rest is hidden, not taken away: what is typed in its editor stays.
+    <aside className={`pane inspector-pane${groupCount > 0 ? ' grouped' : ''}`} aria-label="Inspector">
       <h2 className="pane-title">Inspector</h2>
+      <p className="group-count" role="status">
+        {groupCount > 0 ? `${groupCount} selected` : ''}
+      </p>
       {focused && selected && (
         <button className="link-button back-button" onClick={() => onInspect(null)}>
           ← Back to “{getDisplayName(selected)}”
