@@ -1796,6 +1796,18 @@ button:disabled {
   gap: 4px;
 }
 
+/* Fit is disabled until the cards are loaded: dimmed only if that takes a while, so a quick start doesn't flash. */
+.zoom-controls button:disabled {
+  opacity: 1;
+  animation: dim-late 0s 0.3s forwards;
+}
+
+@keyframes dim-late {
+  to {
+    opacity: 0.5;
+  }
+}
+
 .zoom-level {
   min-width: 52px;
 }

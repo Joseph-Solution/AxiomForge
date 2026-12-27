@@ -1,6 +1,7 @@
 // Whiteboard placement, dragging, pan/zoom, edges, and double-click navigation (F16–F20).
 
-import { CTRL, sleep } from '../cdp';
+import { CTRL, sleep, type Page } from '../cdp';
+import type { Platform } from '../targets';
 import {
   BOTH,
   SAVE_MS,
@@ -10,7 +11,12 @@ import {
   dropOnBoard,
   eventually,
   expect,
+  newNote,
+  pickItem,
   reload,
+  rightClickAt,
+  rowCenter,
+  showEditor,
   showWhiteboard,
   type Flow,
 } from './helpers';
@@ -148,4 +154,193 @@ export const whiteboardCoreFlows: Flow[] = [
       await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === 'E2E Alpha'`, 'the editor on E2E Alpha');
     },
   },
+  {
+    id: 'F90',
+    name: 'whiteboard: while the cards are still loading, Fit, + Add and a drop from the list change nothing; they work once they are there; + Add and Show on the whiteboard never move a card an Undo has just put back',
+    platforms: BOTH,
+    needs: ['F16'],
+    async run({ page, platform }) {
+      const view = () => page.evaluate<string>(`document.querySelector('.canvas-world').style.transform`);
+      const cardsDrawn = () => eventually(() => page.count('.board-node'), (n) => n > 0, () => 'no cards once the board was read');
+      const fitDisabled = () => page.count('.zoom-controls button:disabled');
+      const select = async (name: string) => {
+        await showEditor(page);
+        await page.clickAt(await rowCenter(page, name));
+        await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === ${JSON.stringify(name)}`, `"${name}" selected`);
+      };
+      /** Opens the board with its cards held back, runs `check`, then lets them come. `mine`: the view it opens with. */
+      const whileLoading = async (mine: string, check: () => Promise<void>) => {
+        await showEditor(page);
+        await holdBoard(page, platform);
+        try {
+          await showWhiteboard(page);
+          await eventually(view, (now) => now === mine, (now) => `the board opened at ${now}, not ${mine}`);
+          expect(!(await page.count('.board-node')), 'the cards were not held back');
+          await check();
+        } finally {
+          await page.evaluate('window.e2eRelease()');
+        }
+        await cardsDrawn();
+      };
+      await newNote(page, 'F90 Add');
+
+      // A view of our own, not the one a Fit gives, with E2E Alpha, which is on the board, selected.
+      await select('E2E Alpha');
+      await showWhiteboard(page);
+      await cardsDrawn();
+      await page.click('.zoom-controls button', 'Fit');
+      await page.click('[aria-label="Zoom out"]');
+      await page.wheel(await page.center('.canvas-viewport'), 60);
+      await sleep(SAVE_MS);
+      const mine = await view();
+      const place = (await card(page, 'E2E Alpha'))!;
+      expect(place, 'no card to keep in place');
+      const unchanged = async (when: string) => {
+        await eventually(view, (now) => now === mine, (now) => `${when}, the view moved: ${mine} -> ${now}`);
+        const now = await card(page, 'E2E Alpha');
+        expect(!!now && Math.abs(now.x - place.x) < 2 && Math.abs(now.y - place.y) < 2, `${when}, the card moved: ${JSON.stringify({ place, now })}`);
+      };
+
+      // The same drag, while the cards load and once they are there. Whether a drop zone took it is asked of the
+      // app's root, after React's handlers and before the window's guard, which takes what no zone did.
+      const dragAlpha = async () => {
+        await page.evaluate(`document.getElementById('root').addEventListener('dragover', (e) => (window.e2eTaken = e.defaultPrevented), { once: true })`);
+        const middle = await page.center('.canvas-viewport');
+        // To the side the card isn't on: a Fit can leave it just where a fixed spot would drop it.
+        const side = place.x + place.w / 2 > middle.x ? -80 : 80;
+        await page.html5Drag(await rowCenter(page, 'E2E Alpha'), { x: middle.x + side, y: middle.y + 40 });
+        return page.evaluate<boolean>('window.e2eTaken');
+      };
+      await whileLoading(mine, async () => {
+        await page.click('.zoom-controls button', 'Fit');
+        expect((await view()) === mine, `Fit before the cards were there moved the view: ${mine} -> ${await view()}`);
+        expect((await fitDisabled()) === 1, 'Fit is not disabled while the cards are loading');
+        expect(!(await page.count('.canvas-add')), '+ Add was offered for a note that may be on the board already');
+        expect((await dragAlpha()) === false, 'the board took a drop while the cards were loading');
+      });
+      await unchanged('once the cards were there');
+      await sleep(SAVE_MS);
+      await reload(page);
+      await showWhiteboard(page);
+      await cardsDrawn();
+      await unchanged('after a reload');
+      expect((await dragAlpha()) === true, 'the board refused the drop with the cards there');
+      await eventually(() => card(page, 'E2E Alpha'), (now) => !!now && Math.abs(now.x - place.x) > 20, () => 'the drop did not move the card');
+      await sleep(SAVE_MS);
+      await page.evaluate('document.activeElement?.blur()');
+      await page.press('z', CTRL);
+      await eventually(() => card(page, 'E2E Alpha'), (now) => !!now && Math.abs(now.x - place.x) < 2, () => 'the drop was not undone');
+      await sleep(SAVE_MS);
+
+      // Once they are there, both work.
+      await select('F90 Add');
+      await whileLoading(mine, async () => {
+        expect(!(await page.count('.canvas-add')), '+ Add was offered while the cards were loading');
+      });
+      expect((await fitDisabled()) === 0, 'Fit is still disabled with the cards there');
+      await page.click('.canvas-add');
+      await page.waitFor(await cardExpr('F90 Add'), 'the card that + Add puts on the board');
+      await page.click('.zoom-controls button', 'Fit');
+      await eventually(view, (now) => now !== mine, () => 'Fit did nothing with the cards there');
+      // Back as it was, for the flows after.
+      // Its own button, clicked directly: the flows before leave cards that can lie over it.
+      const removeAdded = async () => {
+        await page.evaluate(`document.querySelector('[aria-label="Remove F90 Add from the board"]').click()`);
+        await page.waitFor(`!(${await cardExpr('F90 Add')})`, 'the added card removed');
+      };
+      // An undone + Add takes the card off again.
+      await page.evaluate('document.activeElement?.blur()');
+      await page.press('z', CTRL);
+      await page.waitFor(`!(${await cardExpr('F90 Add')})`, 'the + Add undone');
+
+      // An Undo the board hasn't read yet: + Add and Show on the whiteboard still see no card, and must not move it.
+      await dropOnBoard(page, 'F90 Add', { x: -200, y: -120 });
+      await sleep(SAVE_MS);
+      /** Where F90 Add is from E2E Alpha, which the view's moves take along. */
+      const fromAlpha = async () => {
+        const [added, alpha] = [(await card(page, 'F90 Add'))!, (await card(page, 'E2E Alpha'))!];
+        return { x: added.x - alpha.x, y: added.y - alpha.y };
+      };
+      const was = await fromAlpha();
+      const stale: Array<[string, () => Promise<void>]> = [
+        ['+ Add', () => page.click('.canvas-add')],
+        ['Show on the whiteboard', async () => {
+          await rightClickAt(page, await rowCenter(page, 'F90 Add'));
+          await pickItem(page, 'Show on the whiteboard');
+        }],
+      ];
+      for (const [how, press] of stale) {
+        await removeAdded();
+        await sleep(SAVE_MS);
+        await holdBoard(page, platform);
+        try {
+          await clickUndo(page);
+          await sleep(SAVE_MS);
+          expect(!(await page.evaluate<boolean>(await cardExpr('F90 Add'))), 'the read after Undo was not held back');
+          await press();
+          await sleep(SAVE_MS);
+        } finally {
+          await page.evaluate('window.e2eRelease()');
+        }
+        await page.waitFor(await cardExpr('F90 Add'), 'the card that Undo put back');
+        await sleep(SAVE_MS);
+        await reload(page);
+        await showWhiteboard(page);
+        await page.waitFor(await cardExpr('F90 Add'), 'the card after a reload');
+        await sleep(SAVE_MS);
+        const now = await fromAlpha();
+        expect(Math.abs(now.x - was.x) < 2 && Math.abs(now.y - was.y) < 2, `${how} moved the card: ${JSON.stringify({ was, now })}`);
+        expect(!(await page.count('.toast-error')), `${how} showed an error`);
+        await select('F90 Add');
+        await showWhiteboard(page);
+      }
+      await removeAdded();
+      await page.click('.zoom-level');
+    },
+  },
 ];
+
+/**
+ * Holds the board's cards back until window.e2eRelease(), while its pan and zoom still load: a large board, or a
+ * slow disk. On the desktop the request waits. In a browser every store read is one transaction over all the
+ * tables, so only the app's news that the board's read is done is held.
+ */
+async function holdBoard(page: Page, platform: Platform): Promise<void> {
+  if (platform === 'desktop') {
+    await page.evaluate(`(() => {
+      const send = window.fetch;
+      let release;
+      const gate = new Promise((resolve) => (release = resolve));
+      window.fetch = async (url, init) => {
+        if (String(url).includes('store_call') && JSON.parse(JSON.parse(init.body).request).op === 'queryBoard') await gate;
+        return send(url, init);
+      };
+      window.e2eRelease = () => { window.fetch = send; release(); };
+    })()`);
+    return;
+  }
+  await page.evaluate(`(() => {
+    const held = [];
+    const taken = new WeakSet();
+    // The board's read is the one that asks for many placements at once.
+    const undo = [[IDBObjectStore.prototype, (of) => of], [IDBIndex.prototype, (of) => of.objectStore]].flatMap(([proto, storeOf]) =>
+      ['getAll', 'openCursor'].map((name) => {
+        const read = proto[name];
+        proto[name] = function (...args) {
+          const { name: table, transaction: tx } = storeOf(this);
+          if (table === 'placements' && !taken.has(tx)) {
+            taken.add(tx);
+            const done = tx.oncomplete;
+            tx.oncomplete = (event) => held.push(() => done.call(tx, event));
+          }
+          return read.apply(this, args);
+        };
+        return () => (proto[name] = read);
+      }),
+    );
+    window.e2eRelease = () => {
+      for (const restore of undo) restore();
+      for (const done of held.splice(0)) done();
+    };
+  })()`);
+}

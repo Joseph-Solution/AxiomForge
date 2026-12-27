@@ -71,6 +71,15 @@ describe('staged layout', () => {
     expect(staging.getItem(LAYOUT)).toBeNull(); // or it would be undone once the card is at 7
   });
 
+  test('an add that expects no card still lands after a restart', async () => {
+    const staging = memoryKeyValue();
+    const { store, viewId, writes, afterReload } = await storeOn(staging);
+    stopAnswering(store);
+    void store.setPlacements(viewId, [{ ...writes[0], expect: null }]);
+    expect(await afterReload()).toBe(7);
+    expect(staging.getItem(LAYOUT)).toBeNull();
+  });
+
   test('the next start doesn’t repeat a call that landed, from its own window, while it was starting', async () => {
     const staging = memoryKeyValue();
     const { store, viewId, to, afterReload } = await storeOn(staging);
