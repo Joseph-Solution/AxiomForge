@@ -10,6 +10,11 @@ type BoardRole = RoleWithTarget<BoardEntity>;
 
 export const CARD_W = 200;
 export const CARD_H = 76;
+export const CARD_MIN_W = 120;
+/** The title alone. */
+export const CARD_MIN_H = 44;
+export const CARD_MAX_W = 600;
+export const CARD_MAX_H = 480;
 export const HUB_W = 160;
 export const HUB_H = 44;
 /** Distance between parallel edges joining the same two nodes. */
@@ -24,6 +29,8 @@ export interface BoardNode {
   y: number;
   w: number;
   h: number;
+  /** A card with a size of its own, which "Default size" takes away. */
+  sized?: boolean;
   /** false = an automatic hub (N-ary relation not placed itself): positioned at its members. */
   placed: boolean;
   /** Automatic hubs: the members it is centered between (those on the board before it was). */
@@ -121,6 +128,39 @@ function linkLabel(relation: BoardEntity, roles: BoardRole[]): string {
   return plain ? '' : names.join(' · ');
 }
 
+export interface Size {
+  w: number;
+  h: number;
+}
+
+/** A size as a placement holds it; none of it for the default. */
+export type StoredSize = Pick<Partial<ViewPlacement>, 'width' | 'height'>;
+
+const within = (value: unknown, min: number, max: number, fallback: number): number =>
+  typeof value === 'number' && !Number.isNaN(value) ? Math.min(max, Math.max(min, value)) : fallback;
+
+/**
+ * How large a card or hub is, for everything that draws or measures it. A card's stored size outside the range
+ * is drawn within it, and left as it is in the store. Hubs can't be resized.
+ */
+export function nodeSize(hub: boolean, stored?: StoredSize): Size {
+  if (hub) return { w: stored?.width ?? HUB_W, h: stored?.height ?? HUB_H };
+  return { w: within(stored?.width, CARD_MIN_W, CARD_MAX_W, CARD_W), h: within(stored?.height, CARD_MIN_H, CARD_MAX_H, CARD_H) };
+}
+
+const isSized = (stored: StoredSize) => stored.width != null || stored.height != null;
+
+/** The size a drag of a card's handle gives: what it was at the press and as far as the pointer went, in whole numbers. */
+export function resized(from: Size, by: Point): Size {
+  return nodeSize(false, { width: Math.round(from.w + by.x), height: Math.round(from.h + by.y) });
+}
+
+/** The whole lines of text a card this high has room for, under its title (App.css: .board-node, .card-title, .card-snippet). */
+export function snippetLines(h: number): number {
+  const rest = h - 2 - 16 - 20 - 2; // border, padding, title, gap
+  return Math.max(0, Math.floor(rest / 17));
+}
+
 export function buildBoard({ placements, entities, relations }: BoardInput): Board {
   const nodes = new Map<string, BoardNode>();
   const byRelation = new Map<string, EntityRelationsResult<BoardEntity>>();
@@ -145,8 +185,8 @@ export function buildBoard({ placements, entities, relations }: BoardInput): Boa
       shape: hub ? 'hub' : 'card',
       x: placement.x,
       y: placement.y,
-      w: placement.width ?? (hub ? HUB_W : CARD_W),
-      h: placement.height ?? (hub ? HUB_H : CARD_H),
+      ...nodeSize(hub, placement),
+      ...(!hub && isSized(placement) && { sized: true }),
       placed: true,
       label: hub ? relationName(entity, roles) : getDisplayName(entity),
       hidden: [],
@@ -264,13 +304,15 @@ function automaticHubAt(members: readonly BoardNode[]): Point {
   return { x: cx - HUB_W / 2, y: cy - HUB_H / 2 + offset };
 }
 
+const NO_SIZES: ReadonlyMap<string, StoredSize> = new Map();
+
 /**
- * The board with some placed nodes elsewhere, as buildBoard would draw it, without building it again:
- * what a drag does on every pointer move. Automatic hubs follow their members. A node that stays is
- * the same object as before, and so are the edges and loops, so nothing else is drawn again.
+ * The board with some placed nodes elsewhere or cards of another size, as buildBoard would draw it, without
+ * building it again: what a drag does on every pointer move. Automatic hubs follow their members. A node that
+ * stays is the same object as before, and so are the edges and loops, so nothing else is drawn again.
  */
-export function moveNodes(board: Board, positions: ReadonlyMap<string, Point>): Board {
-  if (positions.size === 0) return board;
+export function moveNodes(board: Board, positions: ReadonlyMap<string, Point>, sizes = NO_SIZES): Board {
+  if (positions.size === 0 && sizes.size === 0) return board;
   const moved = new Map<string, BoardNode>();
   let byId: Map<string, BoardNode> | null = null;
   const nodes = board.nodes.map((node) => {
@@ -280,8 +322,12 @@ export function moveNodes(board: Board, positions: ReadonlyMap<string, Point>): 
         node.around?.some((id) => moved.has(id))
         ? automaticHubAt(node.around.map((id) => moved.get(id) ?? (byId ??= new Map(board.nodes.map((n) => [n.id, n]))).get(id)!))
         : undefined;
-    if (!to || (to.x === node.x && to.y === node.y)) return node;
-    const next = { ...node, x: to.x, y: to.y };
+    const stored = sizes.get(node.id);
+    const { w, h } = stored ? nodeSize(node.shape === 'hub', stored) : node;
+    const sized = stored ? isSized(stored) || undefined : node.sized;
+    const { x, y } = to ?? node;
+    if (x === node.x && y === node.y && w === node.w && h === node.h && sized === node.sized) return node;
+    const next = { ...node, x, y, w, h, sized };
     moved.set(node.id, next);
     return next;
   });

@@ -2,7 +2,7 @@
 // in the number of cards.
 
 import type { ViewPlacement } from '../core/types';
-import { withHidden, type BoardNode, type Point } from './board';
+import { withHidden, type BoardNode, type Point, type StoredSize } from './board';
 import type { PlacementChange } from './placementSteps';
 
 export type Places = ReadonlyMap<string, Point>;
@@ -37,6 +37,18 @@ export function moveChanges(
     // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
     return { entityId: id, placement, only: ['at'], adds: hideOnRemove };
   });
+}
+
+/** The write of a resize: the size of one card, and nothing else of it. An empty `size` takes its own away. */
+export function sizeChange(
+  viewId: string,
+  { id, x, y }: Pick<BoardNode, 'id' | 'x' | 'y'>,
+  { width, height }: StoredSize,
+  placements: readonly ViewPlacement[],
+): PlacementChange {
+  const before = placements.find((p) => p.entityId === id);
+  const placement: ViewPlacement = { viewId, entityId: id, x: Math.round(x), y: Math.round(y), width, height, styleJson: before?.styleJson ?? '{}' };
+  return { entityId: id, placement, only: ['size'] };
 }
 
 /**

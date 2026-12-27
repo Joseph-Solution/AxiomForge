@@ -1,13 +1,13 @@
-// The drag of a card on the whiteboard, from the press to the release, and what calls it off
+// The drag of a card on the whiteboard or of its handle, from the press to the release, and what calls it off
 // (docs/architecture/canvas.md#calling-a-drag-off).
 
 import { useCallback, useEffect, useRef, type Dispatch, type PointerEvent, type RefObject, type SetStateAction } from 'react';
 import type { ViewPlacement } from '../core/types';
 import { CANCEL_DRAG } from '../ui/cancelDrag';
 import { useLatest } from '../ui/useLatest';
-import type { BoardNode } from './board';
-import { dropped, moveChanges, shifted, type Places } from './groupChanges';
-import { holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
+import { resized, type BoardNode, type Size, type StoredSize } from './board';
+import { dropped, moveChanges, shifted, sizeChange, type Places } from './groupChanges';
+import { hold, holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import type { PlacementChange } from './placementSteps';
 import { togglesGroup, type Group } from './selection';
 
@@ -21,7 +21,11 @@ interface Drag {
   moved: boolean;
   /** Pressed with Shift or Ctrl/⌘: a click, not a drag, then adds or takes out. */
   toggles: boolean;
+  /** A press on the handle: the card's size then. The drag changes that, and not where it is. */
+  size?: Size;
 }
+
+const NO_PLACES: Places = new Map();
 
 interface CardDragProps {
   viewId: string | null;
@@ -95,7 +99,25 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     };
   }, [callOff, rightSpentRef]);
 
-  const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
+  /** The card shows what a write sets until the loaded data has it, or the write fails. */
+  const follow = (write: Promise<unknown>) =>
+    void write.then(
+      () => setPending((current) => writeLanded(current, write)),
+      (error: unknown) => {
+        setPending((current) => writeFailed(current, write)); // back to where the store has it
+        latest.current.onError(error);
+      },
+    );
+
+  /** One write and one undo step for one card's size; an empty `size` is the default. */
+  const resize = (node: BoardNode, size: StoredSize) => {
+    const name = `“${node.label}”`;
+    const write = place([sizeChange(viewId!, node, size, placements ?? [])], { label: `Resized ${name}`, what: `the resize of ${name}` });
+    setPending((current) => hold(current, node.id, 'size', size, write));
+    follow(write);
+  };
+
+  const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement, size?: Size) => {
     callOff(); // a second finger on another card
     element.setPointerCapture(event.pointerId);
     drag.current = {
@@ -106,12 +128,15 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
       origins: new Map((members.has(node.id) ? [...members] : [node.id]).map((id) => [id, nodesById.get(id)!])),
       moved: false,
       toggles: togglesGroup(event),
+      size,
     };
   };
   const onNodeDown = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
     event.stopPropagation();
-    takeHold(event, node, event.currentTarget);
+    // The handle takes the pointer itself, so that a double-click after a press on it is seen to be on it.
+    const handle = (event.target as HTMLElement).closest<HTMLElement>('.node-resize');
+    takeHold(event, node, handle ?? event.currentTarget, handle ? { w: node.w, h: node.h } : undefined);
   };
   const onNodeMove = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
@@ -122,15 +147,23 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     const dy = (event.clientY - d.startY) / zoom;
     if (!d.moved && Math.hypot(dx, dy) * zoom < 4) return;
     d.moved = true;
-    setDragged({ id: d.id, places: shifted(d.origins, { x: dx, y: dy }) });
+    const by = { x: dx, y: dy };
+    setDragged(d.size ? { id: d.id, places: NO_PLACES, size: resized(d.size, by) } : { id: d.id, places: shifted(d.origins, by) });
   };
   const onNodeUp = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
-    if (!d.moved) return onClick(d.id, d.toggles);
+    if (!d.moved) return d.size ? undefined : onClick(d.id, d.toggles); // a press on the handle selects nothing
     const by = { x: (event.clientX - d.startX) / zoom, y: (event.clientY - d.startY) / zoom };
+    if (d.size) {
+      const node = nodesById.get(d.id);
+      const to = resized(d.size, by);
+      // Gone from the board since the press, or the size it was: nothing to write.
+      if (node && (to.w !== d.size.w || to.h !== d.size.h)) resize(node, { width: to.w, height: to.h });
+      return;
+    }
     // Dragged back where it was: nothing to write, and no undo step that changes nothing.
     if (!Math.round(by.x) && !Math.round(by.y)) return;
     const nodes = [...d.origins.keys()].flatMap((id) => nodesById.get(id) ?? []);
@@ -140,14 +173,8 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     const name = nodes.length > 1 ? `${nodes.length} cards` : `“${nodes[0].label}”`;
     const write = place(moveChanges(viewId!, nodes, to, placements ?? []), { label: `Moved ${name}`, what: `the move of ${name}` });
     setPending((current) => holdAll(current, 'at', to, write));
-    write.then(
-      () => setPending((current) => writeLanded(current, write)),
-      (error: unknown) => {
-        setPending((current) => writeFailed(current, write)); // back to where the store has it
-        latest.current.onError(error);
-      },
-    );
+    follow(write);
   };
 
-  return { drag, takeHold, onNodeDown, onNodeMove, onNodeUp };
+  return { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize };
 }

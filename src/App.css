@@ -1925,7 +1925,7 @@ button:disabled {
 }
 
 /* Under a pixel wide, and in the way: a click meant for the card would take it off the board. The menu has them. */
-.canvas-world.far :is(.node-remove, .hidden-badge, .expand) {
+.canvas-world.far :is(.node-remove, .node-resize, .hidden-badge, .expand) {
   display: none;
 }
 
@@ -1983,7 +1983,10 @@ button:disabled {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
+/* Heights in pixels, and nothing shrinks: snippetLines (board.ts) counts the lines that fit by them. */
 .card-title {
+  flex: none;
+  line-height: 20px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1991,11 +1994,12 @@ button:disabled {
 }
 
 .card-snippet {
+  flex: none;
   font-size: 0.8rem;
-  line-height: 1.35;
+  line-height: 17px;
   overflow: hidden;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: var(--lines);
   -webkit-box-orient: vertical;
 }
 
@@ -2059,6 +2063,33 @@ button:disabled {
 
 .node-remove:hover {
   color: var(--danger);
+}
+
+/* The handle: the same size on the screen at any zoom, and mostly outside the card. Under 25% it shrinks
+   with the board, or it would cover the whole of a small card. */
+.node-resize {
+  --px: calc(1px / max(var(--zoom, 1), 0.25));
+  position: absolute;
+  right: calc(-11 * var(--px));
+  bottom: calc(-11 * var(--px));
+  width: calc(18 * var(--px));
+  height: calc(18 * var(--px));
+  cursor: nwse-resize;
+  opacity: 0;
+}
+
+.node-resize::after {
+  content: '';
+  position: absolute;
+  inset: calc(4 * var(--px));
+  background: var(--surface);
+  border: calc(1.5 * var(--px)) solid var(--text-muted);
+  border-radius: 999px;
+}
+
+.board-node:hover .node-resize,
+.board-node:focus-within .node-resize {
+  opacity: 1;
 }
 
 .edge-label,

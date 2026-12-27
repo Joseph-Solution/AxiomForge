@@ -2,7 +2,7 @@
 
 import type { Entity, ViewPlacement } from '../core/types';
 import type { BoardEntity, EntityRelationsResult, IGraphStore } from '../store/interface';
-import { CARD_H, CARD_W, HUB_H, HUB_W, freeSpot, isHiddenPlacement, nodeCenter, whereDrawn, withHidden, type Board, type Point } from './board';
+import { freeSpot, isHiddenPlacement, nodeCenter, nodeSize, whereDrawn, withHidden, type Board, type Point } from './board';
 export { ENTITY_DRAG_TYPE } from './dragType';
 
 export interface BoardData {
@@ -34,9 +34,7 @@ export function placementAt(
   center: { x: number; y: number },
   existing?: ViewPlacement,
 ): ViewPlacement {
-  const [defaultW, defaultH] = entity.kind === 'relation' ? [HUB_W, HUB_H] : [CARD_W, CARD_H];
-  const w = existing?.width ?? defaultW;
-  const h = existing?.height ?? defaultH;
+  const { w, h } = nodeSize(entity.kind === 'relation', existing);
   return {
     viewId,
     entityId: entity.id,
@@ -65,15 +63,15 @@ export function showOnBoard(
 ): { at: Point; placement?: ViewPlacement; hidden?: boolean } {
   const at = whereDrawn(board, request.id);
   if (at) return { at };
-  const [w, h] = request.kind === 'relation' ? [HUB_W, HUB_H] : [CARD_W, CARD_H];
-  const centerOf = ({ x, y, width, height }: ViewPlacement) => nodeCenter({ x, y, w: width ?? w, h: height ?? h });
+  const hub = request.kind === 'relation';
+  const centerOf = (p: ViewPlacement) => nodeCenter({ x: p.x, y: p.y, ...nodeSize(hub, p) });
   const existing = placements.find((p) => p.entityId === request.id);
   if (existing) {
     // Not hidden, and still not drawn: back from the Trash, and the board hasn't read it again yet.
     if (!isHiddenPlacement(existing)) return { at: centerOf(existing) };
     return { at: centerOf(existing), placement: { ...existing, styleJson: withHidden(existing.styleJson, false) }, hidden: true };
   }
-  const placement = placementAt(viewId, request, freeSpot(board.nodes, middle, { w, h }));
+  const placement = placementAt(viewId, request, freeSpot(board.nodes, middle, nodeSize(hub)));
   return { at: centerOf(placement), placement };
 }
 

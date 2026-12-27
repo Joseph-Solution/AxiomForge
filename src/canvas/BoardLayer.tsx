@@ -3,9 +3,9 @@
 // (docs/architecture/canvas.md#large-boards). The rules are in board.ts; what happens on a click or
 // a drag, in Whiteboard.tsx.
 
-import { memo, useMemo, type KeyboardEvent, type PointerEvent } from 'react';
+import { memo, useMemo, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { BoardEntity } from '../store/interface';
-import { loopGeometry, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
+import { loopGeometry, snippetLines, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
 import { togglesGroup } from './selection';
 import type { DrawnBoard } from './visibleBoard';
 
@@ -145,7 +145,8 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
       onPointerMove={actions.nodeMove}
       onPointerUp={(e) => actions.nodeUp(e, node)}
       onDoubleClick={(e) => {
-        if (!togglesGroup(e)) actions.open(node.id); // two quick toggles are not an opening
+        // Two quick toggles are not an opening, and nor are two presses on the handle.
+        if (!togglesGroup(e) && !(e.target as Element).closest('.node-resize')) actions.open(node.id);
       }}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >
@@ -171,16 +172,22 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
           ×
         </button>
       )}
+      {node.shape === 'card' && <span className="node-resize" aria-hidden="true" />}
     </div>
   );
 });
 
 function CardBody({ node }: { node: BoardNode }) {
   const snippet = useMemo(() => cardSnippet(node.entity), [node.entity]);
+  const lines = snippetLines(node.h);
   return (
     <>
       <span className="card-title">{node.label}</span>
-      {snippet && <span className="card-snippet muted">{snippet}</span>}
+      {snippet && lines > 0 && (
+        <span className="card-snippet muted" style={{ '--lines': lines } as CSSProperties}>
+          {snippet}
+        </span>
+      )}
     </>
   );
 }

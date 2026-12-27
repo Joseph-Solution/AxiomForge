@@ -21,7 +21,7 @@ import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, 
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
-import { dataLoaded, holdAll, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
+import { dataLoaded, holdAll, shownPlaces, shownSizes, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
 import { removeChanges } from './groupChanges';
@@ -107,7 +107,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     return JSON.stringify([...shown.keys()].filter((id) => !placed.has(id)));
   }, [data, shown]);
   const built = useMemo(() => (data ? buildBoard(withPinned(data, JSON.parse(pinned) as string[])) : null), [data, pinned]);
-  const board = useMemo(() => built && moveNodes(built, shown), [built, shown]);
+  const sizes = useMemo(() => shownSizes(pending, dragged), [pending, dragged]);
+  const board = useMemo(() => built && moveNodes(built, shown, sizes), [built, shown, sizes]);
   const nodesById = useMemo(() => new Map(board?.nodes.map((n) => [n.id, n]) ?? []), [board]);
   const members = useMemo(() => groupOnBoard(group.at === picks ? group.ids : NO_GROUP, nodesById), [group, picks, nodesById]);
   const outlined = useMemo(() => outlinedIds(members, selected?.id, focusId), [members, selected?.id, focusId]);
@@ -192,7 +193,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   // ------------------------------------------------------------ nodes: drag, click
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
-  const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp } = useCardDrag({
+  const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
     ...{ viewId, zoom: viewport.k, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
@@ -391,6 +392,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     else if (action === 'inspect') onSelect(node.id);
     else if (action === 'show-hidden') showHidden(node);
     else if (action === 'remove') removeFromBoard([node]);
+    else if (action === 'default-size') resize(node, {});
     else onDelete({ id: node.id, name: node.label });
   };
   const onLineAction = (line: BoardEdge | BoardLoop, action: LineAction) => {
@@ -480,7 +482,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         )}
         <div
           className={`canvas-world${far ? ' far' : ''}`}
-          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`, ...(far ? { '--zoom': viewport.k } : null) } as CSSProperties}
+          style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`, '--zoom': viewport.k } as CSSProperties}
           onFocus={onFocus}
           onBlur={() => setFocusedId(null)}
         >
