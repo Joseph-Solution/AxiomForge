@@ -6,6 +6,7 @@
 
 import { contentVersion } from '../core/version';
 import type { PlacementWrite, StagedEdit } from './interface';
+import { PLACEMENT_PARTS } from './storeHelpers';
 
 /** The synchronous subset of Web Storage that staging needs. */
 export interface SyncKeyValue {
@@ -263,7 +264,8 @@ function toLayoutMap(parsed: unknown): LayoutMap {
     if (!isObject(call) || typeof call.id !== 'string' || typeof call.viewId !== 'string' || !Array.isArray(call.writes)) continue;
     const { id, viewId, writes } = call;
     const stamp = [call.stamp, call.at].find(isStamp) ?? UNKNOWN_STAMP;
-    if (writes.every((write) => isPlacementWrite(write, viewId))) map.placements.push({ id, stamp, viewId, writes });
+    // A card named twice is refused when written (setPlacements), so such a call is not one.
+    if (writes.every((write) => isPlacementWrite(write, viewId)) && new Set(writes.map((w) => w.entityId)).size === writes.length) map.placements.push({ id, stamp, viewId, writes });
   }
   for (const [key, setting] of Object.entries(parsed.settings ?? {})) {
     if (!isObject(setting)) continue;
@@ -280,7 +282,9 @@ function isPlacementWrite(write: unknown, viewId: string): write is PlacementWri
   const isPlacement = (p: unknown) =>
     p === null ||
     (isObject(p) && p.viewId === viewId && p.entityId === write.entityId && Number.isFinite(p.x) && Number.isFinite(p.y) && size(p.width) && size(p.height) && typeof p.styleJson === 'string' && isJson(p.styleJson));
-  return isPlacement(write.placement) && (write.expect === undefined || isPlacement(write.expect));
+  const { only, adds } = write;
+  const parts = only === undefined || (Array.isArray(only) && only.every((part) => (PLACEMENT_PARTS as unknown[]).includes(part)));
+  return parts && (adds === undefined || typeof adds === 'boolean') && isPlacement(write.placement) && (write.expect === undefined || isPlacement(write.expect));
 }
 
 /** Where the last stamp given out is kept. One for every database: it only has to go up. */
@@ -293,12 +297,19 @@ const LAST_STAMP_KEY = 'axiomforge:last-stamp';
  */
 export class StagedLayout {
   private readonly storage: SyncKeyValue | null;
+  /** Settings, and the calls older builds staged. */
   private readonly key: string;
+  /**
+   * The calls this build stages (decision #143): an older build would write them whole, so it must not see
+   * them. Those it staged itself are read and finished from `key`.
+   */
+  private readonly callsKey: string;
   private lastStamp = 0;
 
   constructor(storage: SyncKeyValue | null, key: string) {
     this.storage = storage;
     this.key = key;
+    this.callsKey = `${key}:calls`;
   }
 
   /**
@@ -337,28 +348,31 @@ export class StagedLayout {
 
   /** What can't be read goes from the storage too. What a newer build left is its own to read. */
   tidy(): void {
-    try {
-      const raw = this.storage?.getItem(this.key) ?? null;
-      if (raw !== null && !isFromNewerBuild(parse(raw))) this.update(() => {});
-    } catch {
-      // Harmless: it is left out of every read.
+    for (const key of [this.key, this.callsKey]) {
+      try {
+        const raw = this.storage?.getItem(key) ?? null;
+        if (raw !== null && !isFromNewerBuild(parse(raw))) this.update(key, () => {});
+      } catch {
+        // Harmless: it is left out of every read.
+      }
     }
   }
 
   stagePlacements(call: StagedPlacements): void {
-    this.update((map) => void map.placements.push(call));
+    this.update(this.callsKey, (map) => void map.placements.push(call));
   }
 
   stageSetting(key: string, setting: StagedSetting): void {
-    this.update((map) => void (map.settings[key] = setting));
+    this.update(this.key, (map) => void (map.settings[key] = setting));
   }
 
+  /** Oldest first. */
   placements(): StagedPlacements[] {
-    return this.read().placements;
+    return [...this.read(this.key).placements, ...this.read(this.callsKey).placements].sort((a, b) => a.stamp - b.stamp);
   }
 
   settings(): Array<[key: string, setting: StagedSetting]> {
-    return Object.entries(this.read().settings);
+    return Object.entries(this.read(this.key).settings);
   }
 
   /** What is still staged of this call; null once it has landed or was refused. */
@@ -372,47 +386,49 @@ export class StagedLayout {
     return this.placements().some((call) => call.viewId === viewId && call.stamp < stamp && call.writes.some((w) => ids.has(w.entityId)));
   }
 
-  /** This call has landed, was refused, or makes no sense any more. */
+  /** This call was refused, or makes no sense any more. */
   dropPlacements({ id }: StagedPlacements): void {
-    this.update((map) => void (map.placements = map.placements.filter((call) => call.id !== id)));
+    this.keepPlacements((call) => call.id !== id);
   }
 
   /**
-   * This call has landed: it goes, and so does what older calls staged for the same cards. Every
-   * window shares this storage, so a call another window left behind must not undo a newer move.
-   * Also after a replay: an older call whose replay failed is still here.
+   * This call has landed: it goes, and so does every older call that shares a card with it, as a whole:
+   * half a call must never be written. Also after a replay: an older call whose replay failed is still here.
    */
   settlePlacements(landed: StagedPlacements): void {
     const ids = new Set(landed.writes.map((w) => w.entityId));
-    this.update((map) => {
-      map.placements = map.placements
-        .map((call) => (call.viewId === landed.viewId && call.stamp <= landed.stamp ? { ...call, writes: call.writes.filter((w) => !ids.has(w.entityId)) } : call))
-        .filter((call) => call.writes.length > 0);
-    });
+    this.keepPlacements((call) => call.id !== landed.id && (call.viewId !== landed.viewId || call.stamp > landed.stamp || !call.writes.some((w) => ids.has(w.entityId))));
   }
 
   /** This setting has landed: it goes, unless a newer one, of any window, has taken its place. */
   settleSetting(key: string, { stamp }: StagedSetting): void {
-    this.update((map) => {
+    this.update(this.key, (map) => {
       if (map.settings[key]?.stamp === stamp) delete map.settings[key];
     });
   }
 
-  private read(): LayoutMap {
+  private keepPlacements(keep: (call: StagedPlacements) => boolean): void {
+    for (const key of [this.key, this.callsKey]) {
+      if (!this.read(key).placements.every(keep)) this.update(key, (map) => void (map.placements = map.placements.filter(keep)));
+    }
+  }
+
+  private read(key: string): LayoutMap {
     try {
-      return toLayoutMap(parse(this.storage?.getItem(this.key) ?? null));
+      return toLayoutMap(parse(this.storage?.getItem(key) ?? null));
     } catch {
       return { placements: [], settings: {} }; // unreachable: nothing staged
     }
   }
 
-  private update(change: (map: LayoutMap) => void): void {
+  private update(key: string, change: (map: LayoutMap) => void): void {
     if (!this.storage) return;
-    const map = this.read();
+    const map = this.read(key);
     change(map);
     try {
-      if (map.placements.length === 0 && Object.keys(map.settings).length === 0) this.storage.removeItem(this.key);
-      else this.storage.setItem(this.key, JSON.stringify({ version: LAYOUT_VERSION, ...map }));
+      if (map.placements.length > 0 || Object.keys(map.settings).length > 0) this.storage.setItem(key, JSON.stringify({ version: LAYOUT_VERSION, ...map }));
+      // What a newer build wrote reads as empty here: it is not this one's to remove.
+      else if (!isFromNewerBuild(parse(this.storage.getItem(key)))) this.storage.removeItem(key);
     } catch (error) {
       console.warn('[AxiomForge] could not stage a layout change; a reload before it is saved would lose it', error);
     }

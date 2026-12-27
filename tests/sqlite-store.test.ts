@@ -585,8 +585,8 @@ describe('TauriSqliteStore: the cost of changing many cards at once', () => {
     };
     const store = new TauriSqliteStore(transport, { staging });
     await store.init();
-    expect(commits).toBe(2); // refused once, then computed again
-    expect(Object.fromEntries((await store.getPlacements(view.id)).map((p) => [p.entityId, p.x]))).toEqual({ [a]: 50, [b]: 8 });
+    expect(commits).toBe(1); // refused, then computed again: nothing of the call is left to write
+    expect(Object.fromEntries((await store.getPlacements(view.id)).map((p) => [p.entityId, p.x]))).toEqual({ [a]: 50 });
     store.close();
     other.close();
   });

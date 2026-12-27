@@ -326,7 +326,20 @@ export interface PlacementWrite {
    * none. Left out: no check. Anything else, or a member gone for good, throws StateChangedError.
    */
   expect?: ViewPlacement | null;
+  /**
+   * Left out: `placement` is written whole. Else only these parts of it are taken (and compared with
+   * `expect`) over the stored card, and the rest stays. Ignored for a removal.
+   */
+  only?: readonly PlacementPart[];
+  /**
+   * With `only`: the write puts the card on the board, so one that isn't stored there is written whole.
+   * Left out, the write changes a card: one that isn't stored there throws StateChangedError.
+   */
+  adds?: boolean;
 }
+
+/** What a placement holds: where (`x`, `y`), how large (`width`, `height`) and how it looks (`styleJson`). */
+export type PlacementPart = 'at' | 'size' | 'style';
 
 export interface UnlinkRoleOptions extends RoleCheck {
   /**
