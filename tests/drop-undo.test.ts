@@ -3,11 +3,11 @@
 // dispatch the extensions compose, as a view's would. Several blocks and folded sections are dropped by the fold
 // plugin's own handleDrop; one block alone is ProseMirror's drop, which is repeated here step for step.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { Editor } from '@tiptap/core';
 import { redo, undo } from '@tiptap/pm/history';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { EditorState, NodeSelection, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { EditorState, NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { dropPoint } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 import { findBlockById } from '../src/editor/blockActions';
@@ -28,6 +28,12 @@ const quote = (id: string, ...content: J[]): J => ({ type: 'blockquote', attrs: 
 const editor = new Editor({ element: null, enableCoreExtensions: CORE_EXTENSIONS, extensions: createEditorExtensions(), content: { type: 'doc', content: [p('x')] } });
 const dispatch = editor.extensionManager.dispatchTransaction((tr) => editor.view.dispatch(tr));
 
+// The history joins edits less than 500 ms apart, by the time each transaction is made with. Every transaction here,
+// those the drop and the editor make themselves too, gets its time from this clock: 50 ms after the action before.
+let clock = Date.parse('2026-01-01T00:00:00Z');
+const tick = () => setSystemTime(new Date((clock += 50)));
+afterAll(() => setSystemTime());
+
 function open(...content: J[]) {
   editor.view.updateState(EditorState.create({ doc: editor.schema.nodeFromJSON({ type: 'doc', content }), plugins: editor.extensionManager.plugins }));
   const doc = () => editor.state.doc;
@@ -37,11 +43,6 @@ function open(...content: J[]) {
     while (!doc().nodeAt(pos)!.isTextblock) pos += 1;
     return pos + 1 + doc().nodeAt(pos)!.content.size;
   };
-  let last = 0;
-  const send = (tr: Transaction) => {
-    if (tr.docChanged) last = tr.time;
-    dispatch(tr);
-  };
   return {
     doc,
     posOf,
@@ -49,32 +50,37 @@ function open(...content: J[]) {
     json: () => JSON.stringify(doc().toJSON()),
     /** The text of the block that is selected whole. */
     selected: () => (editor.state.selection instanceof NodeSelection ? editor.state.selection.node.textContent : null),
-    /** 50 ms after the last change, where the selection is. A block selected whole is replaced, as in the app. */
-    type: (text: string) => send(editor.state.tr.insertText(text).setTime(last + 50)),
-    cursor: (id: string) => send(editor.state.tr.setSelection(TextSelection.create(doc(), endOf(id)))),
+    /** Where the selection is. A block selected whole is replaced, as in the app. */
+    type: (text: string) => {
+      tick();
+      dispatch(editor.state.tr.insertText(text));
+    },
+    cursor: (id: string) => dispatch(editor.state.tr.setSelection(TextSelection.create(doc(), endOf(id)))),
     /** ProseMirror's handleDrop (prosemirror-view, input.ts) for one block dragged by ⋮⋮. */
     dropOne: (id: string, at: number) => {
-      send(editor.state.tr.setSelection(NodeSelection.create(doc(), posOf(id))));
+      tick();
+      dispatch(editor.state.tr.setSelection(NodeSelection.create(doc(), posOf(id))));
       const slice = editor.state.selection.content();
       const point = dropPoint(doc(), at, slice) ?? at;
       const tr = editor.state.tr.deleteSelection();
       const pos = tr.mapping.map(point);
       tr.replaceRangeWith(pos, pos, slice.content.firstChild!);
       tr.setSelection(NodeSelection.create(tr.doc, pos));
-      send(tr.setMeta('uiEvent', 'drop').setTime(last + 50));
+      dispatch(tr.setMeta('uiEvent', 'drop'));
     },
     /** The fold plugin's own drop: several blocks, or a folded heading with its section. */
     dropMany: (from: string, to: string | null, at: number) => {
       const section = to ? blocksBetween(doc(), posOf(from), posOf(to), foldKey.getState(editor.state)!.folds)! : dragSection(editor.state, posOf(from))!;
       const selection = to ? BlocksSelection.between(doc(), section.from, section.to)! : NodeSelection.create(doc(), section.from);
-      send(editor.state.tr.setSelection(selection));
+      tick();
+      dispatch(editor.state.tr.setSelection(selection));
       const view = {
         get state() {
           return editor.state;
         },
         dragging: { slice: doc().slice(section.from, section.to), move: true, section: { from: section.from, to: section.to } },
         posAtCoords: () => ({ pos: at, inside: -1 }),
-        dispatch: send,
+        dispatch,
         focus: () => {},
       } as unknown as EditorView;
       const event = { clientX: 0, clientY: 0, preventDefault: () => {} } as unknown as DragEvent;

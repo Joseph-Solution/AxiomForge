@@ -473,13 +473,20 @@ export const outlineAndBlocksFlows: Flow[] = [
           return { x: r.right - 4, y: r.bottom - 2 };
         })()`);
       /**
-       * Drags and types at once (nothing is read in between: the history joins what is under half a second
-       * apart), then undoes both and redoes both, one step at a time.
+       * Drags and types, then undoes both and redoes both, one step at a time. The history joins edits less than
+       * half a second apart, by `Date.now()`: the page's clock stands still from before the drag until the editor
+       * has the typed text, so a slow computer can't part them.
        */
       const check = async (what: string, drag: () => Promise<string>, type: () => Promise<void>, want: { before: string; dropped: string; typed: string }, editor = EDITOR) => {
-        const outcome = await drag();
-        expect(outcome === 'dropped', `${what}, the drag: ${outcome}`);
-        await type();
+        await page.evaluate(`(() => { const real = Date.now; const at = real(); Date.now = () => at; window.restoreClock = () => { Date.now = real; }; })()`);
+        try {
+          const outcome = await drag();
+          expect(outcome === 'dropped', `${what}, the drag: ${outcome}`);
+          await type();
+          await page.waitFor(`document.querySelector(${JSON.stringify(editor)}).editor.state.doc.textContent.includes('X')`, `${what}: the typed text in the editor`);
+        } finally {
+          await page.evaluate(`window.restoreClock()`);
+        }
         await reads(want.typed, `${what}, dragged and typed`, editor);
         const steps: Array<[when: string, key: string, reads: string]> = [
           ['Ctrl+Z', 'z', want.dropped],
@@ -539,7 +546,8 @@ export const outlineAndBlocksFlows: Flow[] = [
           const heading = [...document.querySelectorAll('${EDITOR} h1')].find((h) => h.textContent.startsWith('Alpha'));
           getSelection().collapse(heading.firstChild, 'Alpha'.length);
         })()`);
-        await sleep(50); // the editor hears of it on selectionchange
+        // The editor hears of it on selectionchange.
+        await page.waitFor(`(() => { const s = document.querySelector('${EDITOR}').editor.state.selection; return s.empty && s.$head.parent.textContent === 'Alpha' && s.$head.parentOffset === 'Alpha'.length; })()`, 'the cursor at the end of the heading');
         await page.type('X');
       };
       await check('a folded section', () => page.html5Drag(foldedFrom, foldedTo), headingEnd, {
