@@ -207,7 +207,7 @@ export const farBoardFlows: Flow[] = [
   },
   {
     id: 'F77',
-    name: 'whiteboard: on a large board zoomed far out, a painted card is pointed at, selected, dragged (also while zooming out), undone, right-clicked, removed with Delete and opened as any other; a click never takes one off',
+    name: 'whiteboard: on a large board zoomed far out, a painted card is pointed at, selected, dragged (a zoom while it is held calls the drag off), undone, right-clicked, removed with Delete and opened as any other; a click never takes one off',
     platforms: BOTH,
     needs: ['F16'],
     async run(target) {
@@ -299,7 +299,7 @@ export const farBoardFlows: Flow[] = [
         await page.pointerDrag(bare, { x: bare.x + 50, y: bare.y + 20 });
         await eventually(() => onPage(page, BARE), (p) => Math.hypot(p.x - bare.x - 50, p.y - bare.y - 20) < 2, (p) => `the board went from ${JSON.stringify(bare)} to ${JSON.stringify(p)}`);
 
-        // Taken hold of as an element, and zoomed out with it in hand until the board is painted.
+        // Taken hold of as an element, and zoomed out with it in hand until the board is painted: that calls the drag off.
         await zoomTo(page, 0.5, TWO.at);
         await page.waitFor(`!${PAINTED}`, 'elements');
         // Titles on lines are no text to select: they turned blue under a drag of the board.
@@ -322,9 +322,7 @@ export const farBoardFlows: Flow[] = [
         await page.mouse('mouseReleased', { x: held.x + 30, y: held.y });
         await sleep(SAVE_MS);
         expect((await drawnNodes(page)) <= 2, `${await drawnNodes(page)} cards are elements`);
-        await hoverSays(page, await middleOf(page, TWO.at), null, 'where the card was before the move across the change of drawing');
-        await page.press('z', CTRL);
-        await hoverSays(page, await middleOf(page, TWO.at), TWO.name, 'the move across the change of drawing, undone');
+        await hoverSays(page, await middleOf(page, TWO.at), TWO.name, 'a drag called off by the zoom');
 
         // A double-click opens it.
         const again = await middleOf(page, TWO.at);
