@@ -6044,5 +6044,291 @@ export function describeStoreContract(harness: StoreHarness): void {
         store.close();
       });
     });
+
+    describe('drawn links (T2.3, decision #153)', () => {
+      test('createDrawnLink writes one explicit unnamed link with two whole-note slots and touches no note text', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const a = await store.createNote({ title: 'Alpha' });
+        const b = await store.createNote({ title: 'Beta' });
+        await store.saveContent(a.id, textDoc([textNode('Body of Alpha')]));
+        const beforeA = (await store.getEntity(a.id))!;
+        const beforeB = (await store.getEntity(b.id))!;
+
+        await settle();
+        const announced: string[][] = [];
+        const stop = store.subscribe((ids) => announced.push([...ids].sort()));
+        const result = await store.createDrawnLink({ id: 'drawn-1', viewId: view.id, sourceId: a.id, targetId: b.id });
+        await settle();
+        stop();
+
+        expect(result.created).toBe(true);
+        expect(result.relation.id).toBe('drawn-1');
+        expect(result.relation.kind).toBe('relation');
+        expect(result.relation.linkOrigin).toBe('explicit');
+        expect(result.relation.title).toBeUndefined();
+        expect(result.relation.content).toBe('');
+        expect(result.relation.props).toEqual({});
+        expect(announced).toEqual([[a.id, b.id, 'drawn-1'].sort()]);
+        expect(await store.getEntity(a.id)).toEqual(beforeA);
+        expect(await store.getEntity(b.id)).toEqual(beforeB);
+
+        const roles = await store.getRelationRoles('drawn-1');
+        expect(roles.map((r) => [r.roleName, r.targetId, r.targetBlockId])).toEqual([
+          ['source', a.id, null],
+          ['target', b.id, null],
+        ]);
+        // Bare explicit link stays out of All, appears in Relations.
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).not.toContain('drawn-1');
+        expect((await store.listSummaries({ kind: 'relation' })).map((s) => s.id)).toContain('drawn-1');
+        store.close();
+      });
+
+      test('createDrawnLink refuses non-notes, deleted/missing notes, self-links, reused ids, and failed writes without writing', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const a = await store.createNote({ title: 'Alpha' });
+        const b = await store.createNote({ title: 'Beta' });
+        const trashed = await store.createNote({ title: 'Trashed' });
+        await store.deleteEntity(trashed.id);
+        const rel = await store.createRelation({ title: 'Hub' });
+        const first = await store.createDrawnLink({ id: 'used-id', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(first.created).toBe(true);
+
+        const before = graphOf(await store.exportGraph());
+        await settle();
+        const announced: string[][] = [];
+        const stop = store.subscribe((ids) => announced.push([...ids]));
+
+        const refusals = [
+          { id: 'r-self', viewId: view.id, sourceId: a.id, targetId: a.id },
+          { id: 'r-miss-src', viewId: view.id, sourceId: 'missing', targetId: b.id },
+          { id: 'r-miss-tgt', viewId: view.id, sourceId: a.id, targetId: 'missing' },
+          { id: 'r-del-src', viewId: view.id, sourceId: trashed.id, targetId: b.id },
+          { id: 'r-del-tgt', viewId: view.id, sourceId: a.id, targetId: trashed.id },
+          { id: 'r-rel-src', viewId: view.id, sourceId: rel.id, targetId: b.id },
+          { id: 'r-rel-tgt', viewId: view.id, sourceId: a.id, targetId: rel.id },
+          // Same id twice (same ends, different ends, or existing note id).
+          { id: 'used-id', viewId: view.id, sourceId: a.id, targetId: b.id },
+          { id: 'used-id', viewId: view.id, sourceId: b.id, targetId: a.id },
+          { id: a.id, viewId: view.id, sourceId: a.id, targetId: b.id },
+        ];
+        for (const input of refusals) {
+          await expect(store.createDrawnLink(input)).rejects.toBeInstanceOf(StateChangedError);
+        }
+        const mend = failWrite(store, 1);
+        await expect(store.createDrawnLink({ id: 'r-fail', viewId: view.id, sourceId: b.id, targetId: a.id })).rejects.toThrow('the disk is full');
+        mend();
+
+        await settle();
+        stop();
+        expect(announced).toEqual([]);
+        expect(graphOf(await store.exportGraph())).toEqual(before);
+        store.close();
+      });
+
+      test('createDrawnLink treats equal links as existing (writing nothing) and non-equal links as distinct', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const otherView = { id: 'other-view', viewType: 'whiteboard' as const, title: 'Other', queryJson: '{}' };
+        await store.upsertView(otherView);
+        const a = await store.createNote({ title: 'A' });
+        const b = await store.createNote({ title: 'B' });
+        const c = await store.createNote({ title: 'C' });
+
+        // Non-equal cases that must NOT block creating A → B:
+        // 1. Reverse direction B → A
+        await store.createDrawnLink({ id: 'rev', viewId: view.id, sourceId: b.id, targetId: a.id });
+        // 2. Link to a block on B
+        await store.createBinaryLink(a.id, b.id, { id: 'blk-link', targetBlockId: 'blk1' });
+        // 3. Relation with custom roles
+        await store.createRelation({
+          title: 'Custom',
+          roles: [
+            { targetId: a.id, roleName: 'claim' },
+            { targetId: b.id, roleName: 'target' },
+          ],
+        });
+        // 4. Relation with a 3rd slot (even with the 3rd member trashed)
+        const nary = await store.createRelation({
+          roles: [
+            { targetId: a.id, roleName: 'source' },
+            { targetId: b.id, roleName: 'target' },
+            { targetId: c.id, roleName: 'member' },
+          ],
+        });
+        await store.deleteEntity(c.id);
+        // 5. Soft-deleted A → B
+        const gone = await store.createDrawnLink({ id: 'gone', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(gone.created).toBe(true);
+        await store.deleteEntity(gone.relation.id);
+        // 6. Active A → B hidden on THIS board
+        const hidden = await store.createDrawnLink({ id: 'hid', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(hidden.created).toBe(true);
+        await store.savePlacement({ viewId: view.id, entityId: hidden.relation.id, x: 0, y: 0, styleJson: '{"hidden":true}' });
+
+        // None of those 6 count as equal: creating A → B succeeds!
+        const created = await store.createDrawnLink({ id: 'fresh', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(created.created).toBe(true);
+        expect(created.relation.id).toBe('fresh');
+        expect(nary.id).toBeTruthy();
+
+        // Equal cases that must write nothing and return the existing link:
+        // a) Unnamed explicit link
+        const beforeDup = graphOf(await store.exportGraph());
+        const [beforeRel] = await store.getRelations(['fresh']);
+        await new Promise((r) => setTimeout(r, 2));
+        await settle();
+        const announced: string[][] = [];
+        const stop = store.subscribe((ids) => announced.push([...ids]));
+        const dup1 = await store.createDrawnLink({ id: 'dup-1', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(dup1).toEqual({ relation: created.relation, created: false });
+        expect(graphOf(await store.exportGraph())).toEqual(beforeDup);
+        const [afterRel] = await store.getRelations(['fresh']);
+        expect(afterRel?.relation.updatedAt).toBe(beforeRel?.relation.updatedAt);
+        expect(afterRel?.relation.title).toBe(beforeRel?.relation.title);
+        expect(afterRel?.roles).toEqual(beforeRel?.roles);
+
+        // b) Hidden only on ANOTHER board still counts as equal on this board
+        await store.savePlacement({ viewId: otherView.id, entityId: 'fresh', x: 0, y: 0, styleJson: '{"hidden":true}' });
+        const dupOther = await store.createDrawnLink({ id: 'dup-other', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(dupOther).toEqual({ relation: created.relation, created: false });
+        // And on the other board where it IS hidden, it is not equal (unless `hid`, which is visible there, matches!)
+        const onOther = await store.createDrawnLink({ id: 'dup-hid-other', viewId: otherView.id, sourceId: a.id, targetId: b.id });
+        expect(onOther.created).toBe(false);
+        expect(onOther.relation.id).toBe('hid');
+
+        // c) Titled / expanded explicit link still counts as equal and stays unchanged
+        await store.patchEntity('fresh', { title: 'Named' });
+        await store.savePlacement({ viewId: view.id, entityId: 'fresh', x: 10, y: 20, styleJson: '{}' });
+        const [titledBefore] = await store.getRelations(['fresh']);
+        await new Promise((r) => setTimeout(r, 2));
+        const dupTitled = await store.createDrawnLink({ id: 'dup-titled', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(dupTitled.created).toBe(false);
+        expect(dupTitled.relation.id).toBe('fresh');
+        const [titledAfter] = await store.getRelations(['fresh']);
+        expect(titledAfter?.relation.updatedAt).toBe(titledBefore?.relation.updatedAt);
+        expect(titledAfter?.relation.title).toBe('Named');
+        expect(titledAfter?.roles).toEqual(titledBefore?.roles);
+
+        // d) Inline [[ ]] link counts as equal
+        const d = await store.createNote({ title: 'D' });
+        const inline = await store.createBinaryLink(a.id, d.id, { id: 'inline-ad' });
+        const dupInline = await store.createDrawnLink({ id: 'dup-inline', viewId: view.id, sourceId: a.id, targetId: d.id });
+        expect(dupInline.created).toBe(false);
+        expect(dupInline.relation.id).toBe(inline.id);
+
+        await settle();
+        stop();
+        // The first duplicate check before our extra mutations wrote and announced nothing.
+        expect(beforeDup.entities.some((e) => e.id === 'dup-1')).toBe(false);
+        expect((await store.getEntity('dup-1'))).toBeNull();
+        expect(announced.flat()).not.toContain('dup-1');
+        store.close();
+      });
+
+      test('two writers at once make one link, and flushWrites waits for queued writes', async () => {
+        for (let round = 0; round < 4; round++) {
+          const profile = harness.newProfile();
+          const [one, two] = [profile.open(), profile.open()];
+          await one.init();
+          await two.init();
+          const [view] = await one.listViews();
+          const a = await one.createNote({ title: 'A' });
+          const b = await one.createNote({ title: 'B' });
+          const [r1, r2] = await Promise.all([
+            one.createDrawnLink({ id: `l1-${round}`, viewId: view.id, sourceId: a.id, targetId: b.id }),
+            two.createDrawnLink({ id: `l2-${round}`, viewId: view.id, sourceId: a.id, targetId: b.id }),
+          ]);
+          expect([r1.created, r2.created].sort()).toEqual([false, true]);
+          expect(r1.relation.id).toBe(r2.relation.id);
+          const rels = await one.listEntities({ kind: 'relation' });
+          expect(rels).toHaveLength(1);
+          one.close();
+          two.close();
+        }
+
+        // Single store queue keeps order and flushWrites waits for pending writes.
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const a = await store.createNote({ title: 'A' });
+        const b = await store.createNote({ title: 'B' });
+        const c = await store.createNote({ title: 'C' });
+        const p1 = store.createDrawnLink({ id: 'q1', viewId: view.id, sourceId: a.id, targetId: b.id });
+        const p2 = store.createDrawnLink({ id: 'q2', viewId: view.id, sourceId: a.id, targetId: c.id });
+        const p3 = store.createDrawnLink({ id: 'q3', viewId: view.id, sourceId: a.id, targetId: b.id });
+        await store.flushWrites();
+        expect((await store.getEntity('q1'))?.deletedAt).toBeNull();
+        expect((await store.getEntity('q2'))?.deletedAt).toBeNull();
+        expect(await store.getEntity('q3')).toBeNull();
+        expect((await p1).created).toBe(true);
+        expect((await p2).created).toBe(true);
+        expect((await p3)).toMatchObject({ created: false, relation: { id: 'q1' } });
+        store.close();
+      });
+
+      test('undo and redo handle renamed links, trashed notes, both trashed, and purged notes', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const a = await store.createNote({ title: 'A' });
+        const b = await store.createNote({ title: 'B' });
+        const { relation } = await store.createDrawnLink({ id: 'u1', viewId: view.id, sourceId: a.id, targetId: b.id });
+
+        // Renamed since creation: undo still sends it to Trash, redo brings it back with its title.
+        await store.patchEntity(relation.id, { title: 'Supports' });
+        await store.deleteEntity(relation.id, { expect: 'active' });
+        expect((await store.getEntity(relation.id))?.deletedAt).not.toBeNull();
+        await store.restoreEntity(relation.id, { expect: 'deleted', active: [a.id, b.id] });
+        expect((await store.getEntity(relation.id))?.title).toBe('Supports');
+        expect((await store.getEntity(relation.id))?.deletedAt).toBeNull();
+
+        // One note trashed after undo: redo refused, link stays in Trash.
+        await store.deleteEntity(relation.id, { expect: 'active' });
+        await store.deleteEntity(a.id);
+        await expect(store.restoreEntity(relation.id, { expect: 'deleted', active: [a.id, b.id] })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(relation.id))?.deletedAt).not.toBeNull();
+
+        // Both notes trashed after undo: redo refused, link stays in Trash.
+        await store.deleteEntity(b.id);
+        await expect(store.restoreEntity(relation.id, { expect: 'deleted', active: [a.id, b.id] })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(relation.id))?.deletedAt).not.toBeNull();
+
+        // One note deleted for good (purged): redo refused.
+        await store.restoreEntity(b.id);
+        await store.purgeEntities([a.id]);
+        await expect(store.restoreEntity(relation.id, { expect: 'deleted', active: [a.id, b.id] })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(relation.id))?.deletedAt).not.toBeNull();
+
+        // Unannotated link with both notes trashed before undo: auto-deleted, so undo is refused.
+        const c = await store.createNote({ title: 'C' });
+        const d = await store.createNote({ title: 'D' });
+        await store.createDrawnLink({ id: 'u2', viewId: view.id, sourceId: c.id, targetId: d.id });
+        await store.deleteEntity(c.id);
+        await store.deleteEntity(d.id);
+        await expect(store.deleteEntity('u2', { expect: 'active' })).rejects.toBeInstanceOf(StateChangedError);
+        store.close();
+      });
+
+      test('drawn links survive backup and restore with equal-link detection intact', async () => {
+        const store = await newStore();
+        const [view] = await store.listViews();
+        const a = await store.createNote({ title: 'A' });
+        const b = await store.createNote({ title: 'B' });
+        await store.createDrawnLink({ id: 'b1', viewId: view.id, sourceId: a.id, targetId: b.id });
+        const backup = await store.exportGraph();
+        store.close();
+
+        const fresh = await newStore();
+        await fresh.restoreGraph(backup);
+        const dup = await fresh.createDrawnLink({ id: 'b2', viewId: view.id, sourceId: a.id, targetId: b.id });
+        expect(dup.created).toBe(false);
+        expect(dup.relation.id).toBe('b1');
+        expect((await fresh.getRelationRoles('b1')).map((r) => [r.roleName, r.targetId, r.targetBlockId])).toEqual([
+          ['source', a.id, null],
+          ['target', b.id, null],
+        ]);
+        fresh.close();
+      });
+    });
   });
 }

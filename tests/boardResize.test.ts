@@ -81,7 +81,7 @@ describe('the size of a card', () => {
 
   test('is "Default size" in the menu of a card with a size of its own, and no other', () => {
     const labels = (size: object) => nodeMenu(built(placement(size)).nodes[0]).map((item) => item.label);
-    expect(labels({ width: 300, height: 100 })).toEqual(['Open', 'Show in the Inspector', 'Default size', 'Remove from the board', 'Delete the note']);
+    expect(labels({ width: 300, height: 100 })).toEqual(['Open', 'Show in the Inspector', 'Link to…', 'Default size', 'Remove from the board', 'Delete the note']);
     expect(labels({})).not.toContain('Default size');
   });
 });

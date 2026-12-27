@@ -105,6 +105,10 @@ export interface CreateRelationInput {
   roles?: Array<{ targetId: string; targetBlockId?: string | null; roleName: string; sortOrder?: number }>;
 }
 
+/** A link drawn between two note cards on a board (decision #153). */
+export interface CreateDrawnLinkInput { id?: string; viewId: string; sourceId: string; targetId: string; }
+export interface DrawnLinkResult { relation: Entity; created: boolean; }
+
 export interface CreateBinaryLinkOptions {
   /** Relation id to use (the editor mints it so the chip can be inserted before the write lands). */
   id?: string;
@@ -314,7 +318,12 @@ export interface DeleteEntitiesOptions extends StateCheck {
   folders?: readonly string[];
 }
 
-export interface RestoreEntitiesOptions extends StateCheck {
+export interface RestoreEntityOptions extends StateCheck {
+  /** Entities that must be active for the restore to proceed, else StateChangedError. */
+  active?: readonly string[];
+}
+
+export interface RestoreEntitiesOptions extends RestoreEntityOptions {
   /** Folders brought back in the same write, as by restoreFolders: the redo of such an import. */
   folders?: readonly string[];
   /** What deleteEntities returned. */
@@ -488,6 +497,9 @@ export interface IGraphStore {
    */
   editStamp(): number;
 
+  /** Waits for every queued graph write to settle (used before closing the desktop window). */
+  flushWrites(): Promise<void>;
+
   // Entity CRUD
   /** Returns soft-deleted entities too; check `deletedAt`. */
   getEntity(id: string): Promise<Entity | null>;
@@ -579,7 +591,7 @@ export interface IGraphStore {
    * A bare link whose other end is still deleted stays deleted, and comes back with that end. With
    * `expect`, see StateCheck.
    */
-  restoreEntity(id: string, options?: StateCheck): Promise<void>;
+  restoreEntity(id: string, options?: RestoreEntityOptions): Promise<void>;
   /** restoreEntity for many, in one atomic write (the redo of an import, with the folders it made). */
   restoreEntities(ids: readonly string[], options?: RestoreEntitiesOptions): Promise<void>;
   /** What the user deleted (not what went with it, or with a chip), newest delete first. */
@@ -601,6 +613,8 @@ export interface IGraphStore {
   createBinaryLink(sourceId: string, targetId: string, options?: CreateBinaryLinkOptions): Promise<Entity>;
   /** Explicit relation with 0..N slots (unary, self-referential, N-ary). */
   createRelation(input: CreateRelationInput): Promise<Entity>;
+  /** Explicit 2-slot source→target link between two active notes on a board (decision #153). */
+  createDrawnLink(input: CreateDrawnLinkInput): Promise<DrawnLinkResult>;
   linkRole(input: LinkRoleInput): Promise<RelationRole>;
   /** Rename / reorder a slot (role name must be non-blank). Promotes an upgraded inline link. */
   patchRole(roleId: string, patch: RolePatch, options?: RoleCheck): Promise<RelationRole>;

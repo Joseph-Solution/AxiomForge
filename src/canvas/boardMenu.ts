@@ -4,7 +4,7 @@
 import type { MenuItem } from '../ui/menu';
 import type { Board, BoardEdge, BoardLoop, BoardNode } from './board';
 
-export type NodeAction = 'open' | 'inspect' | 'show-hidden' | 'default-size' | 'remove' | 'delete';
+export type NodeAction = 'open' | 'inspect' | 'link-to' | 'show-hidden' | 'default-size' | 'remove' | 'delete';
 export type GroupAction = 'remove' | 'clear';
 export type LineAction = 'inspect' | 'open' | 'expand';
 export type SpaceAction = 'new' | 'add' | 'fit' | 'reset-zoom';
@@ -15,6 +15,7 @@ export function nodeMenu({ entity, hidden, placed, hideOnRemove, sized }: Pick<B
     { action: 'open', label: 'Open' },
     { action: 'inspect', label: 'Show in the Inspector', hint: 'Enter' },
   ];
+  if (entity.kind === 'note') items.push({ action: 'link-to', label: 'Link to…' });
   if (hidden.length > 0) items.push({ action: 'show-hidden', label: hidden.length === 1 ? 'Show the hidden member' : `Show the ${hidden.length} hidden members` });
   if (sized) items.push({ action: 'default-size', label: 'Default size' });
   if (placed || hideOnRemove) items.push({ action: 'remove', label: hideOnRemove ? 'Hide on the board' : 'Remove from the board', hint: 'Del', separated: true });

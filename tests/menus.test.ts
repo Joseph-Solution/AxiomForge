@@ -138,9 +138,10 @@ describe('the menus of the whiteboard', () => {
   const node = (over: Partial<BoardNode> = {}) => ({ id: 'n', entity: { kind: 'note' }, hidden: [], placed: true, hideOnRemove: false, ...over }) as BoardNode;
 
   test('a card, a hub that comes back by itself, and one with members off the board', () => {
-    expect(labels(nodeMenu(node()))).toEqual(['Open', 'Show in the Inspector', 'Remove from the board', 'Delete the note']);
+    expect(labels(nodeMenu(node()))).toEqual(['Open', 'Show in the Inspector', 'Link to…', 'Remove from the board', 'Delete the note']);
     const hub = node({ entity: { kind: 'relation' } as BoardNode['entity'], placed: false, hideOnRemove: true });
     expect(labels(nodeMenu({ ...hub, hidden: ['a'] }))).toEqual(['Open', 'Show in the Inspector', 'Show the hidden member', 'Hide on the board', 'Delete the relation']);
+    expect(labels(nodeMenu({ ...hub, hidden: ['a'] }))).not.toContain('Link to…');
     expect(labels(nodeMenu({ ...hub, hidden: ['a', 'b'] }))).toContain('Show the 2 hidden members');
   });
 

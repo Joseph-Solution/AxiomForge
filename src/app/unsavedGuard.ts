@@ -3,7 +3,7 @@
 // See docs/architecture/editor.md (Save pipeline).
 
 import { flushSavesOnPageExit, flushSavesOnWindowClose } from '../editor/saveScheduler';
-import { markTabOnPageExit, tabLock, type TabLock } from '../store';
+import { graphStore, markTabOnPageExit, tabLock, type TabLock } from '../store';
 import { viewSettings } from '../ui/viewSettings';
 
 /** `onError` hears of edits that could be neither saved nor kept when the window closes. Returns a function that removes the listeners. */
@@ -12,9 +12,8 @@ export function guardUnsavedEdits(onError: (error: unknown) => void, target: Win
     // Refreshing or closing the page starts every pending save as early as possible (best effort for
     // bodies; titles are already saved per keystroke). See saveScheduler.ts.
     flushSavesOnPageExit(target),
-    // In the desktop app, closing the window waits for pending saves (and edits made meanwhile),
-    // and for the view settings changed last.
-    flushSavesOnWindowClose(onError, () => viewSettings.flush()),
+    // In the desktop app, closing the window waits for view settings, pending saves (and edits made meanwhile), and then every queued graph write.
+    flushSavesOnWindowClose(onError, () => viewSettings.flush(), () => graphStore.flushWrites()),
     // A pan or a view switch just before a refresh: its setting is written as the page goes.
     viewSettings.flushOnPageExit(target),
   ];

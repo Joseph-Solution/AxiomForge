@@ -13,6 +13,7 @@ interface MenuFrameProps {
   near: () => Element | null;
   /** Holds a search box instead of items, which gets the focus and has its own keys. */
   searching?: boolean;
+  role?: 'menu' | 'dialog';
   /** Closed without a choice: a click elsewhere, a scroll, the focus gone. The focus stays where the user put it. */
   onClose: () => void;
   /** Esc: closed, and the focus goes back. */
@@ -22,7 +23,7 @@ interface MenuFrameProps {
   children: ReactNode;
 }
 
-export function MenuFrame({ label, anchor, near, searching = false, onClose, onCancel, onKey, children }: MenuFrameProps) {
+export function MenuFrame({ label, anchor, near, searching = false, role = 'menu', onClose, onCancel, onKey, children }: MenuFrameProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -94,13 +95,14 @@ export function MenuFrame({ label, anchor, near, searching = false, onClose, onC
     <div
       ref={menuRef}
       className="block-menu"
-      role="menu"
+      role={role}
       aria-label={label}
       tabIndex={-1} // a click beside its items leaves the focus in it
       // Ctrl+Z here never undoes a change of the graph behind it (docs/architecture/undo.md).
       data-undo="menu"
       style={{ width: MENU_WIDTH, visibility: 'hidden' }}
       onKeyDown={onKeyDown}
+      onMouseDown={searching ? (event) => { if (!(event.target instanceof HTMLInputElement)) event.preventDefault(); } : undefined}
       onContextMenu={(event) => event.preventDefault()} // never the system's menu over it
       // Focus gone elsewhere (a click outside, Alt+Tab): the menu must not stay open over a page
       // that takes keys again.

@@ -1,6 +1,8 @@
 // Entity create, delete, pin, restore, and permanent purge actions with undo integration.
 
 import { useCallback, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { drawnLinkStep } from '../canvas/linkCards';
+import { newId } from '../core/id';
 import type { Entity, EntitySummary } from '../core/types';
 import type { TrashItem } from '../list/trash';
 import { clearedFor, type SearchOptions } from '../search/searchOptions';
@@ -22,6 +24,17 @@ export interface NewCard {
   made: () => Promise<void>;
   /** Whether it is still to be selected. */
   keeps: () => boolean;
+}
+
+/** A drawn link between two note cards on a whiteboard (decision #153). */
+export interface DrawLink {
+  viewId: string;
+  sourceId: string;
+  targetId: string;
+  sourceName: string;
+  targetName: string;
+  /** Whether it is still to be selected (e.g. no card group was made meanwhile). */
+  keeps?: () => boolean;
 }
 
 interface EntityActionsOptions {
@@ -185,5 +198,30 @@ export function useEntityActions(options: EntityActionsOptions) {
     [clearToast, history, intent, pendingSaved, reportError],
   );
 
-  return { create, remove, pin, restore, purge };
+  const linkCards = useCallback(
+    async ({ viewId, sourceId, targetId, sourceName, targetName, keeps }: DrawLink) => {
+      const id = newId();
+      const asked = intent.select(id);
+      const stillAsked = () => asked() && (!keeps || keeps());
+      const existed = new Error('Already linked');
+      const write = graphStore.createDrawnLink({ id, viewId, sourceId, targetId });
+      const created = write.then((r) => {
+        if (!r.created) throw existed;
+      });
+      offerUndo(drawnLinkStep(graphStore, { relationId: id, sourceId, targetId }, { source: sourceName, target: targetName }), created);
+      try {
+        const result = await write;
+        if (!result.created) showToast({ message: `${quoted(sourceName)} is already linked to ${quoted(targetName)}.` });
+        if (stillAsked() && (await pendingSaved()) && stillAsked()) {
+          const fresh = await graphStore.getEntity(result.relation.id);
+          if (fresh && fresh.deletedAt == null && stillAsked()) setSelectedEntity(fresh);
+        }
+      } catch (e) {
+        reportError(isRefusal(e) ? new UserNotice('That note is no longer active, so the link wasn’t created.') : e);
+      }
+    },
+    [intent, offerUndo, pendingSaved, reportError, setSelectedEntity, showToast],
+  );
+
+  return { create, remove, pin, restore, purge, linkCards };
 }

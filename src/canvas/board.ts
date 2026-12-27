@@ -1,6 +1,7 @@
 // Pure whiteboard model: turns placements + relations into cards, hubs, edges, and self-loops
 // following docs/architecture/canvas.md. No React, no store: unit-tested directly.
 
+import { isHiddenPlacement } from '../core/bareLink';
 import { getDisplayName } from '../core/tiptap';
 import { ROLE_SOURCE, ROLE_TARGET, type ViewPlacement } from '../core/types';
 import { relationName } from '../inspector/connections';
@@ -96,10 +97,7 @@ function parseStyle(styleJson: string | undefined): Record<string, unknown> {
   }
 }
 
-/** A placement with `"hidden": true` in its style keeps that entity (and its edges) off this board. */
-export function isHiddenPlacement(placement: Pick<ViewPlacement, 'styleJson'>): boolean {
-  return parseStyle(placement.styleJson).hidden === true;
-}
+export { isHiddenPlacement };
 
 /** The style JSON with the hidden flag set or cleared (other style keys are kept). */
 export function withHidden(styleJson: string | undefined, hidden: boolean): string {

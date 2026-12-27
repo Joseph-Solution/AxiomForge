@@ -141,7 +141,7 @@ export default function App() {
     showToast,
   });
 
-  const { create, remove, pin, restore, purge } = useEntityActions({
+  const { create, remove, pin, restore, purge, linkCards } = useEntityActions({
     intent,
     pendingSaved,
     history,
@@ -375,6 +375,7 @@ export default function App() {
               onError={reportError}
               onUndoable={offerUndo}
               onNewNote={(card) => create('note', null, card)}
+              onLink={(link) => void linkCards(link)}
               show={toShow}
               picks={picks}
               onGroup={setGroupCount}
