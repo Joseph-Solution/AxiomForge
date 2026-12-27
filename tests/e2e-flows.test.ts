@@ -1,11 +1,11 @@
 // The e2e flow list itself (scripts/e2e/flows.ts): a subset run must include what its flows build on.
 // See docs/plan/feature-matrix.md.
-import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { flows, selectFlows, type Flow } from '../scripts/e2e/flows';
-import { UNSAFE_PORTS, desktopWebviewArgs, devToolsPort, serveBuild } from '../scripts/e2e/targets';
+import { UNSAFE_PORTS, desktopWebviewArgs, devToolsPort, removeWhenFree, serveBuild } from '../scripts/e2e/targets';
 
 const ids = (list: Flow[]) => list.map((f) => f.id);
 
@@ -86,6 +86,35 @@ describe('runs from several folders at once', () => {
       expect(devToolsPort(profile)).toBe(12345);
     } finally {
       rmSync(profile, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('removing a scratch folder', () => {
+  test('one written into again after its removal is removed again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'axiomforge-e2e-test-'));
+    const late = setTimeout(() => mkdirSync(dir, { recursive: true }), 100);
+    try {
+      await removeWhenFree(dir);
+      await Bun.sleep(200); // past the late write, however soon the removal ended
+      expect(existsSync(dir)).toBe(false);
+    } finally {
+      clearTimeout(late);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('one that stays is named, and nothing throws', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'axiomforge-e2e-test-'));
+    const back = setInterval(() => mkdirSync(dir, { recursive: true }), 50);
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await removeWhenFree(dir, 2);
+      expect(log.mock.calls.flat().join('\n')).toContain(`left ${dir} behind`);
+    } finally {
+      clearInterval(back);
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
