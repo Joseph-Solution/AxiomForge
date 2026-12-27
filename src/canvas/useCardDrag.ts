@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, type Dispatch, type PointerEvent, type 
 import type { ViewPlacement } from '../core/types';
 import { CANCEL_DRAG } from '../ui/cancelDrag';
 import { useLatest } from '../ui/useLatest';
-import { resized, type BoardNode, type Size, type StoredSize } from './board';
+import { resized, type BoardNode, type Point, type Size, type StoredSize } from './board';
 import { dropped, moveChanges, shifted, sizeChange, type Places } from './groupChanges';
 import { hold, holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import type { PlacementChange } from './placementSteps';
@@ -14,11 +14,14 @@ import { togglesGroup, type Group } from './selection';
 interface Drag {
   id: string;
   pointerId: number;
+  /** The press: on the screen, and the point of the board under it then. */
   startX: number;
   startY: number;
+  from: Point;
   /** Where each card being dragged was at the press: the group, or the one card. */
   origins: Places;
-  moved: boolean;
+  /** How far the last move of the pointer took it, on the board; none while the press is still a press. */
+  by?: Point;
   /** Pressed with Shift or Ctrl/⌘: a click, not a drag, then adds or takes out. */
   toggles: boolean;
   /** A press on the handle: the card's size then. The drag changes that, and not where it is. */
@@ -29,7 +32,7 @@ const NO_PLACES: Places = new Map();
 
 interface CardDragProps {
   viewId: string | null;
-  zoom: number;
+  toWorld: (clientX: number, clientY: number) => Point;
   placements: readonly ViewPlacement[] | undefined;
   /** The cards and hubs the board has now. */
   nodesById: ReadonlyMap<string, BoardNode>;
@@ -46,7 +49,7 @@ interface CardDragProps {
   onError: (error: unknown) => void;
 }
 
-export function useCardDrag({ viewId, zoom, placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError }: CardDragProps) {
+export function useCardDrag({ viewId, toWorld, placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError }: CardDragProps) {
   const drag = useRef<Drag | null>(null);
   const latest = useLatest({ onError });
 
@@ -99,13 +102,6 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     };
   }, [callOff, rightSpentRef]);
 
-  // A change of the zoom calls the drag of a card or of its handle off: it was begun at another scale. A box goes on.
-  useEffect(() => {
-    if (!drag.current) return;
-    drag.current = null;
-    setDragged(null);
-  }, [zoom, setDragged]);
-
   /** The card shows what a write sets until the loaded data has it, or the write fails. */
   const follow = (write: Promise<unknown>) =>
     void write.then(
@@ -132,8 +128,8 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      from: toWorld(event.clientX, event.clientY),
       origins: new Map((members.has(node.id) ? [...members] : [node.id]).map((id) => [id, nodesById.get(id)!])),
-      moved: false,
       toggles: togglesGroup(event),
       size,
     };
@@ -150,11 +146,10 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     if (!d || d.pointerId !== event.pointerId) return;
     // The right button pressed too. (A release that never came is a lost capture: the browser says so first.)
     if (event.buttons & 2) return void (rightSpentRef.current = callOff());
-    const dx = (event.clientX - d.startX) / zoom;
-    const dy = (event.clientY - d.startY) / zoom;
-    if (!d.moved && Math.hypot(dx, dy) * zoom < 4) return;
-    d.moved = true;
-    const by = { x: dx, y: dy };
+    if (!d.by && Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < 4) return;
+    // Points of the board, so a zoom or a pan in mid-drag is right by itself.
+    const at = toWorld(event.clientX, event.clientY);
+    const by = (d.by = { x: at.x - d.from.x, y: at.y - d.from.y });
     setDragged(d.size ? { id: d.id, places: NO_PLACES, size: resized(d.size, by) } : { id: d.id, places: shifted(d.origins, by) });
   };
   const onNodeUp = (event: PointerEvent<HTMLDivElement>) => {
@@ -162,12 +157,12 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
-    if (!d.moved) {
+    const { by } = d; // what is shown is what is written
+    if (!by) {
       if (d.size) return; // a press on the handle selects nothing
       event.currentTarget.focus({ preventScroll: true }); // a mouse has it there already; a finger or a pen not
       return onClick(d.id, d.toggles);
     }
-    const by = { x: (event.clientX - d.startX) / zoom, y: (event.clientY - d.startY) / zoom };
     if (d.size) {
       const node = nodesById.get(d.id);
       const to = resized(d.size, by);

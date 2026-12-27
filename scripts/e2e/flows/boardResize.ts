@@ -1,6 +1,6 @@
 // A card made larger or smaller by the handle at its corner (F99; docs/architecture/canvas.md#a-cards-size).
 
-import { CTRL, sleep, type Page } from '../cdp';
+import { sleep, type Page } from '../cdp';
 import type { Target } from '../targets';
 import { WAYS } from './dragCancel';
 import { ONE, PAINTED, bring, middleOf, onLargeBoard, paintedAt, zoomTo } from './farBoard';
@@ -378,25 +378,46 @@ async function touched({ page }: Target): Promise<void> {
   await isBox(page, C, start, 'and their undo');
 }
 
-/** A zoom with a card or its handle held calls the drag off: nothing is written. */
+/** A zoom with a card or its handle held leaves the drag going: the release writes what is shown, and a move after it keeps the card, or its corner, under the pointer as at the press. */
 async function zoomHeld({ page }: Target): Promise<void> {
-  for (const held of ['handle', 'card']) {
+  /** How far the pointer is from the card's corner that the drag holds, on the board. */
+  const holding = async (held: string, pointer: Point) => {
+    const [r, k] = [await rectOf(page, node(C)), await zoomOf(page)];
+    const corner = held === 'handle' ? { x: r.x + r.w, y: r.y + r.h } : r;
+    return { x: (pointer.x - corner.x) / k, y: (pointer.y - corner.y) / k };
+  };
+  for (const [held, further, way] of [['handle', false, 1], ['handle', true, -1], ['card', false, 1], ['card', true, -1]] as const) {
+    const what = `a zoom with the ${held} held${further ? ', then a move' : ''}`;
     const before = await boxOf(page, C);
-    let to: Point;
-    if (held === 'handle') to = await takeHandle(page, C, { x: 30, y: 25 });
-    else {
-      const from = await gripOn(page, C);
-      to = { x: from.x + 30, y: from.y + 25 };
-      await page.mouse('mousePressed', from, { buttons: 1 });
+    const from = held === 'handle' ? await handleAt(page, C) : await gripOn(page, C);
+    await page.mouse('mouseMoved', from, { button: 'none' });
+    const atPress = await holding(held, from);
+    await page.mouse('mousePressed', from, { buttons: 1 });
+    let to = { x: from.x + 30 * way, y: from.y + 25 * way };
+    await page.mouse('mouseMoved', to, { buttons: 1 });
+    await eventually(() => boxOf(page, C), (now) => JSON.stringify(now) !== JSON.stringify(before), () => `${what}: it was not taken`);
+    let shown = await boxOf(page, C);
+    const k = await zoomOf(page);
+    // Around a point away from the pointer, which stays where it is: another point of the board is under it then.
+    await page.evaluate(`document.querySelector('.canvas-viewport').dispatchEvent(new WheelEvent('wheel', { clientX: ${to.x + 150}, clientY: ${to.y + 100}, deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true }))`);
+    await eventually(() => zoomOf(page), (now) => now > k, () => `${what}: no zoom`);
+    await isBox(page, C, shown, what);
+    if (further) {
+      to = { x: to.x + 20, y: to.y + 15 };
       await page.mouse('mouseMoved', to, { buttons: 1 });
+      const slack = 1.5 / (await zoomOf(page));
+      await eventually(() => holding(held, to), (now) => Math.abs(now.x - atPress.x) <= slack && Math.abs(now.y - atPress.y) <= slack, (now) => `${what}: the pointer holds it at ${JSON.stringify(now)}, not ${JSON.stringify(atPress)}`);
+      shown = await boxOf(page, C);
     }
-    await eventually(() => boxOf(page, C), (now) => JSON.stringify(now) !== JSON.stringify(before), () => `the ${held} was not taken`);
-    await page.wheel(to, -100, CTRL);
-    await isBox(page, C, before, `a zoom with the ${held} held`);
+    // (A drop puts the card on a whole number.)
+    shown = { ...shown, x: Math.round(shown.x), y: Math.round(shown.y) };
     await release(page, to);
     await sleep(SAVE_MS);
-    await isBox(page, C, before, `the release after a zoom with the ${held} held`);
+    await isBox(page, C, shown, `the release after ${what}`);
+    await reloaded(page);
+    await isBox(page, C, shown, `${what}, after a reload`);
     await page.click('.zoom-level');
+    await bring(page, at(0, 0));
     await zoomTo(page, 0.69, at(0, 0));
   }
 }
