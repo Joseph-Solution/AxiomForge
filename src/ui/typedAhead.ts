@@ -1,5 +1,5 @@
 // What is typed right after + Note, New note in it or + Relation, before the new entity's editor is there
-// (docs/architecture/editor.md#writing-and-saving, decision #151). A field nobody sees holds it, and it
+// (docs/architecture/editor.md#save-pipeline, decision #151). A field nobody sees holds it, and it
 // leaves one way: that editor takes it, or a message names it.
 
 import { UserNotice } from './notice';
