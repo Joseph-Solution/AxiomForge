@@ -13,7 +13,7 @@ const ORIGIN = { x: 0, y: 9000 };
 const CARDS = 250;
 /** Two cards of its own, away from the others and their hubs: nothing lies over them. */
 export const ONE = { id: 'e2e-far-one', name: 'E2E Far one', at: { x: ORIGIN.x - 1400, y: ORIGIN.y } };
-const TWO = { id: 'e2e-far-two', name: 'E2E Far two', at: { x: ORIGIN.x - 1400, y: ORIGIN.y + 1200 } };
+export const TWO = { id: 'e2e-far-two', name: 'E2E Far two', at: { x: ORIGIN.x - 1400, y: ORIGIN.y + 1200 } };
 /** A titled link between the two, whose dot is halfway. */
 const LINK = { id: 'e2e-far-link', name: 'E2E Far link', dot: { x: ORIGIN.x - 1300, y: ORIGIN.y + 638 } };
 const BARE = { x: ORIGIN.x - 700, y: ORIGIN.y + 600 };
@@ -88,7 +88,7 @@ export const PAINTED = `!!document.querySelector('.canvas-far')`;
 const drawnNodes = (page: Page) => page.count('.board-node');
 
 /** The colour the canvas has at a place on the page, as "r,g,b,a"; a of 0: nothing painted. */
-const paintedAt = (page: Page, at: Point) =>
+export const paintedAt = (page: Page, at: Point) =>
   page.evaluate<string>(`(() => {
     const canvas = document.querySelector('.canvas-far');
     const r = canvas.getBoundingClientRect();
@@ -111,7 +111,7 @@ export async function zoomTo(page: Page, zoom: number, around: Point): Promise<v
 }
 
 /** Scrolls this place of the board to the middle of the view. */
-async function bring(page: Page, place: Point): Promise<void> {
+export async function bring(page: Page, place: Point): Promise<void> {
   const middle = await page.center('.canvas-viewport');
   const off = async () => {
     const at = await onPage(page, place);

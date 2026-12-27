@@ -6,6 +6,7 @@
 import { memo, useMemo, type KeyboardEvent, type PointerEvent } from 'react';
 import type { BoardEntity } from '../store/interface';
 import { loopGeometry, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
+import { togglesGroup } from './selection';
 import type { DrawnBoard } from './visibleBoard';
 
 /** Never change while the board shows, so a piece isn't drawn again for them. */
@@ -23,9 +24,10 @@ export interface BoardActions {
 
 interface BoardLayerProps {
   drawn: DrawnBoard;
-  /** Highlighted: the selected entity, and the relation focused in the Inspector. */
-  selectedId: string | null;
-  focusId: string | null;
+  /** Highlighted: the group, or with none the selected entity and the relation focused in the Inspector. */
+  outlined: ReadonlySet<string>;
+  /** The group: its cards say that they are pressed. */
+  members: ReadonlySet<string>;
   /** Outlined: what the open menu is for, by its data-board-id. */
   menuId: string | null;
   /** Over a painted board (FarLayer.tsx): too small to read, so what is pointed at says its name. */
@@ -33,8 +35,8 @@ interface BoardLayerProps {
   actions: BoardActions;
 }
 
-export const BoardLayer = memo(function BoardLayer({ drawn, selectedId, focusId, menuId, far, actions }: BoardLayerProps) {
-  const highlighted = (id: string) => id === selectedId || id === focusId;
+export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, actions }: BoardLayerProps) {
+  const highlighted = (id: string) => outlined.has(id);
   return (
     <>
       <svg className="canvas-edges" width="1" height="1" aria-hidden="true">
@@ -57,7 +59,7 @@ export const BoardLayer = memo(function BoardLayer({ drawn, selectedId, focusId,
         <LoopLabel key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} asked={loop.id === menuId} far={far} actions={actions} />
       ))}
       {drawn.nodes.map((node) => (
-        <NodeView key={node.id} node={node} active={highlighted(node.id)} asked={node.id === menuId} far={far} actions={actions} />
+        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} actions={actions} />
       ))}
     </>
   );
@@ -120,7 +122,7 @@ const LoopLabel = memo(function LoopLabel({ loop, node, active, asked, far, acti
   );
 });
 
-const NodeView = memo(function NodeView({ node, active, asked, far, actions }: { node: BoardNode; active: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
+const NodeView = memo(function NodeView({ node, active, pressed, asked, far, actions }: { node: BoardNode; active: boolean; pressed?: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
   return (
     <div
       className={`board-node ${node.shape}${node.placed ? '' : ' auto'}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
@@ -129,6 +131,7 @@ const NodeView = memo(function NodeView({ node, active, asked, far, actions }: {
       tabIndex={0}
       role="button"
       aria-label={node.label}
+      aria-pressed={pressed}
       title={tipOf(
         far,
         node.label,
@@ -141,7 +144,9 @@ const NodeView = memo(function NodeView({ node, active, asked, far, actions }: {
       onPointerDown={(e) => actions.nodeDown(e, node)}
       onPointerMove={actions.nodeMove}
       onPointerUp={(e) => actions.nodeUp(e, node)}
-      onDoubleClick={() => actions.open(node.id)}
+      onDoubleClick={(e) => {
+        if (!togglesGroup(e)) actions.open(node.id); // two quick toggles are not an opening
+      }}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >
       {node.shape === 'card' ? <CardBody node={node} /> : <span className="hub-label">{node.label}</span>}

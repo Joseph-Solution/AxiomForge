@@ -7,6 +7,7 @@ import { contextMenusFlows } from './flows/contextMenus';
 import { desktopShellFlows } from './flows/desktopShell';
 import { durabilityAndEditorFlows } from './flows/durabilityAndEditor';
 import { editorCoreFlows } from './flows/editorCore';
+import { boardSelectFlows } from './flows/boardSelect';
 import { dragCancelFlows } from './flows/dragCancel';
 import { farBoardFlows } from './flows/farBoard';
 import type { Flow } from './flows/helpers';
@@ -35,6 +36,7 @@ export const flows: Flow[] = [
   ...undoAndBoardFlows,
   ...farBoardFlows,
   ...dragCancelFlows,
+  ...boardSelectFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,

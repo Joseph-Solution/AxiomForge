@@ -25,6 +25,15 @@
   border-left: 1px solid var(--border);
 }
 
+/* Cards are selected together on the whiteboard: their count, and nothing else. */
+.inspector-pane.grouped > :not(.pane-title, .group-count) {
+  display: none;
+}
+
+.group-count:empty {
+  margin: 0; /* always there, so a screen reader hears the count arrive */
+}
+
 .editor-pane {
   /* Left padding leaves room for the block handle gutter (44px, 64px with a fold arrow). */
   padding: 32px clamp(68px, 6vw, 76px);

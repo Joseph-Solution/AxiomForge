@@ -23,14 +23,14 @@ const zoomAround = (v: Viewport, zoom: number, px: number, py: number): Viewport
 };
 
 /** The default whiteboard's id, once its pan and zoom are known, and everything that changes them. `ref`: the element the board is seen through. */
-export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError: (error: unknown) => void) {
+export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError: (error: unknown) => void, onClick: () => void) {
   const [viewId, setViewId] = useState<string | null>(null);
   const [viewport, setViewport] = useState<Viewport>(DEFAULT_VIEWPORT);
   /** The element's size; null until it is measured, before the first paint. */
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   /** The viewport the database holds for this board, as far as this view knows. */
   const kept = useRef<Viewport | null>(null);
-  const pan = useRef<{ pointerId: number; startX: number; startY: number; origin: Viewport } | null>(null);
+  const pan = useRef<{ pointerId: number; startX: number; startY: number; origin: Viewport; moved: boolean } | null>(null);
   const latest = useLatest(viewport);
 
   // The board, once its pan and zoom are known: it is never drawn at the default, then moved.
@@ -135,15 +135,19 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
       if (event.button !== 0 && event.button !== 1) return;
       if ((event.target as HTMLElement).closest('.board-node, .edge-label, .loop-label')) return;
       event.currentTarget.setPointerCapture(event.pointerId);
-      pan.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, origin: viewport };
+      pan.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, origin: viewport, moved: false };
     },
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
       const p = pan.current;
       if (!p || p.pointerId !== event.pointerId) return;
+      p.moved ||= Math.hypot(event.clientX - p.startX, event.clientY - p.startY) >= 4;
       setViewport({ ...p.origin, x: p.origin.x + event.clientX - p.startX, y: p.origin.y + event.clientY - p.startY });
     },
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => {
-      if (pan.current?.pointerId === event.pointerId) pan.current = null;
+      const p = pan.current;
+      if (p?.pointerId !== event.pointerId) return;
+      pan.current = null;
+      if (!p.moved && event.button === 0) onClick(); // a click on the empty board, which is no pan
     },
     onPointerCancel: (event: PointerEvent<HTMLDivElement>) => {
       if (pan.current?.pointerId === event.pointerId) pan.current = null;

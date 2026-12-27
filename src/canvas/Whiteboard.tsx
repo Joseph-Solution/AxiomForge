@@ -24,6 +24,7 @@ import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, hold, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
+import { NO_GROUP, groupOnBoard, outlinedIds, toggled, togglesGroup } from './selection';
 import { useBoardViewport } from './useBoardViewport';
 import type { Viewport } from '../ui/viewState';
 import { drawnArea, visibleBoard } from './visibleBoard';
@@ -48,6 +49,10 @@ interface WhiteboardProps {
   onUndoable: RecordUndo;
   /** To bring into the middle, once the board is loaded; added if it isn't on it. */
   show: ShowRequest | null;
+  /** Raised by each ordinary selection, which ends the group (selection.ts). */
+  picks: number;
+  /** How many cards the group has, for the Inspector; 0 with none. */
+  onGroup: (count: number) => void;
 }
 
 interface Drag {
@@ -57,6 +62,8 @@ interface Drag {
   startY: number;
   origin: Point;
   moved: boolean;
+  /** Pressed with Shift or Ctrl/⌘: a click, not a drag, then adds or takes out. */
+  toggles: boolean;
 }
 
 /** A right-click menu (docs/architecture/menus.md). */
@@ -71,9 +78,12 @@ interface BoardMenu {
 
 const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
 
-export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, show }: WhiteboardProps) {
+export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, show, picks, onGroup }: WhiteboardProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError);
+  /** Several cards selected together (selection.ts), made at one `picks`: an ordinary selection since ends it. */
+  const [group, setGroup] = useState({ at: picks, ids: NO_GROUP });
+  const endGroup = useCallback(() => setGroup((g) => (g.ids.size > 0 ? { ...g, ids: NO_GROUP } : g)), []);
+  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError, endGroup);
   const data = useGraphQuery(viewId, loadDefaultBoard, onError);
   /** What writes have set that the loaded data doesn't have yet (pending.ts). */
   const [pending, setPending] = useState<Pending>(new Map());
@@ -104,6 +114,12 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const built = useMemo(() => (data ? buildBoard(withPinned(data, JSON.parse(pinned) as string[])) : null), [data, pinned]);
   const board = useMemo(() => built && moveNodes(built, shown), [built, shown]);
   const nodesById = useMemo(() => new Map(board?.nodes.map((n) => [n.id, n]) ?? []), [board]);
+  const members = useMemo(() => groupOnBoard(group.at === picks ? group.ids : NO_GROUP, nodesById), [group, picks, nodesById]);
+  const outlined = useMemo(() => outlinedIds(members, selected?.id, focusId), [members, selected?.id, focusId]);
+  useEffect(() => {
+    onGroup(members.size);
+    return () => onGroup(0);
+  }, [members.size, onGroup]);
 
   // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
@@ -216,6 +232,23 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     };
   }, [callOff]);
 
+  // Bubbling: an Escape that calls a drag off or closes a menu never gets here.
+  useEffect(() => {
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!(event.target as Element).closest?.('input, textarea, [contenteditable="true"]')) endGroup();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [endGroup]);
+
+  /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
+  const toggle = (id: string) => {
+    const { ids, select } = toggled(members, id, selected && nodesById.has(selected.id) ? selected.id : null);
+    setGroup({ at: picks, ids });
+    if (select) onSelect(select);
+  };
+
   const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
     callOff(); // a second finger on another card
     element.setPointerCapture(event.pointerId);
@@ -226,6 +259,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       startY: event.clientY,
       origin: { x: node.x, y: node.y },
       moved: false,
+      toggles: togglesGroup(event),
     };
   };
   const onNodeDown = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
@@ -249,7 +283,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
-    if (!d.moved) return onSelect(node.id);
+    if (!d.moved) return d.toggles ? toggle(node.id) : onSelect(node.id);
     const x = Math.round(d.origin.x + (event.clientX - d.startX) / viewport.k);
     const y = Math.round(d.origin.y + (event.clientY - d.startY) / viewport.k);
     // Dragged back where it was: nothing to write, and no undo step that changes nothing.
@@ -304,7 +338,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const onNodeKey = (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => {
     if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter') onSelect(node.id);
-    else if ((event.key === 'Delete' || event.key === 'Backspace') && (node.placed || node.hideOnRemove)) void removeFromBoard(node);
+    else if (event.key === ' ') {
+      event.preventDefault();
+      if (!event.repeat) toggle(node.id);
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && (node.placed || node.hideOnRemove)) void removeFromBoard(node);
   };
 
   /** `+N hidden`: drop the hub's off-board members on a ring around it. */
@@ -396,6 +433,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const selectedOnBoard = selected ? nodesById.get(selected.id)?.placed === true : false;
   const canAddSelected = board && selected && selected.deletedAt == null && !selectedOnBoard && viewId;
   const addSelected = (at: Point) => {
+    endGroup(); // + Add is an ordinary action on the selected card
     if (!selected || !viewId) return;
     const name = `“${getDisplayName(selected)}”`;
     // One hidden on this board keeps its size and style, as when it is dropped.
@@ -522,7 +560,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${gridSpacing(viewport.k)}px ${gridSpacing(viewport.k)}px` }}
       >
         {far && drawn && size && (
-          <FarLayer drawn={drawn} viewport={viewport} size={size} selectedId={selected?.id ?? null} focusId={focusId} onUnavailable={cannotPaint} />
+          <FarLayer drawn={drawn} viewport={viewport} size={size} outlined={outlined} onUnavailable={cannotPaint} />
         )}
         <div
           className={`canvas-world${far ? ' far' : ''}`}
@@ -530,7 +568,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           onFocus={onFocus}
           onBlur={() => setFocusedId(null)}
         >
-          {elements && size && <BoardLayer drawn={elements} selectedId={selected?.id ?? null} focusId={focusId} menuId={menuId} far={far} actions={actions} />}
+          {elements && size && <BoardLayer drawn={elements} outlined={outlined} members={members} menuId={menuId} far={far} actions={actions} />}
         </div>
 
         {board && board.nodes.length === 0 && (

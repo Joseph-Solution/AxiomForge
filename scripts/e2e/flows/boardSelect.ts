@@ -1,0 +1,353 @@
+// Several cards selected together on the whiteboard (F95; docs/architecture/canvas.md#selecting-several).
+
+import { VIEW_ID, boardRows } from '../boardRows';
+import { CTRL, SHIFT, sleep, type Page } from '../cdp';
+import { ONE, PAINTED, TWO, bring, middleOf, onLargeBoard, paintedAt } from './farBoard';
+import { BOTH, MENU_CLOSED, clickUndo, eventually, expect, holdOf, holdRead, reload, rightClickAt, rowCenter, SAVE_MS, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
+import type { Target } from '../targets';
+
+/** Far from what other flows put on the board. */
+const ORIGIN = { x: -6000, y: -6000 };
+const at = (x: number, y: number) => ({ x: ORIGIN.x + x, y: ORIGIN.y + y });
+const [A, B, C, HUB, LINK] = ['F95 A', 'F95 B', 'F95 C', 'F95 Hub', 'F95 Link'];
+/** The ids of the two relations, which is how the Inspector's details name them. */
+const [HUB_ID, LINK_ID] = ['e2e-f95-hub', 'e2e-f95-link'];
+/** A hub of the three notes, with no place of its own, comes up between them; a link from A to C, its label below it. */
+const PLACES = [at(-230, -120), at(30, -120), at(-100, 80)];
+
+const node = (name: string) => `.board-node[aria-label="${name}"]`;
+const EDITOR = '.inspector-editor .ProseMirror';
+
+/** What the board outlines, what it says is in the group, and what the Inspector shows. */
+const seen = (page: Page) =>
+  page.evaluate<{ outlined: string; pressed: string; count: string; inspector: string; shows: string }>(`(() => {
+    const names = (selector) => [...document.querySelectorAll(selector)].map((n) => n.getAttribute('aria-label')).sort().join(', ');
+    const pane = document.querySelector('.inspector-pane');
+    return {
+      outlined: names('.board-node.active'),
+      pressed: names('.board-node[aria-pressed="true"]') + (document.querySelector('.board-node[aria-pressed="false"]') ? ' …' : ''),
+      count: pane.querySelector('[role="status"]').textContent,
+      inspector: [...pane.children].filter((e) => getComputedStyle(e).display !== 'none' && e.textContent).map((e) => e.textContent).join('|'),
+      // A note by its name, a relation by its id.
+      shows: (pane.querySelector('.inspected-name') ?? pane.querySelector('.inspector-details code'))?.textContent.replace(' ↗', '') ?? '',
+    };
+  })()`);
+
+async function grouped(page: Page, names: string[], what: string): Promise<void> {
+  const list = [...names].sort().join(', ');
+  const count = `${names.length} selected`;
+  await eventually(
+    () => seen(page),
+    (s) => s.outlined === list && s.pressed === list && s.count === count && s.inspector === `Inspector|${count}`,
+    (s) => `${what}: not a group of ${list}: ${JSON.stringify(s)}`,
+  );
+}
+
+/** No group: only the selection is outlined, and the Inspector shows what is selected. */
+async function plain(page: Page, selected: string, what: string, outlined = selected): Promise<void> {
+  await eventually(
+    () => seen(page),
+    (s) => s.outlined === outlined && s.pressed === '' && s.count === '' && s.shows === selected && s.inspector.includes('Details'),
+    (s) => `${what}: not plainly "${selected}": ${JSON.stringify(s)}`,
+  );
+}
+
+/** Clicks the middle of a card, which must be what is there: on a narrow window a panned card can be under the list. */
+async function click(page: Page, name: string, modifiers = 0): Promise<void> {
+  const spot = await page.center(node(name));
+  const hit = await page.evaluate<string | null>(`document.elementFromPoint(${spot.x}, ${spot.y})?.closest('.board-node')?.getAttribute('aria-label') ?? null`);
+  expect(hit === name, `a click for ${name} would land on ${hit ?? 'something else'}`);
+  await page.clickAt(spot, { modifiers });
+}
+const focus = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(node(name))}).focus()`);
+const placeOf = (page: Page, name: string) => page.evaluate<string>(`(({ style }) => style.left + ' ' + style.top)(document.querySelector(${JSON.stringify(node(name))}))`);
+/** A spot of the board with nothing on it, below the cards brought to the middle. */
+const bare = async (page: Page) => {
+  const middle = await page.center('.canvas-viewport');
+  return { x: middle.x, y: middle.y + 220 };
+};
+
+/** Selects `name` in the ordinary way, and waits for it. */
+async function select(page: Page, name: string, shows = name): Promise<void> {
+  await click(page, name);
+  await sleep(150); // one selected already looks it before the click has done its work
+  await plain(page, shows, `a click on ${name}`, name);
+}
+
+/** A group of A, which is selected, and B. */
+async function makeGroup(page: Page): Promise<void> {
+  await select(page, A);
+  await click(page, B, CTRL);
+  await grouped(page, [A, B], 'Ctrl+click on a second card');
+}
+
+async function withOwnCards({ page, platform }: Target, check: () => Promise<void>): Promise<void> {
+  const viewId = await page.evaluate<string>(VIEW_ID[platform]);
+  const { entities: [like], placements: [place] } = boardRows(viewId, 1);
+  const now = Date.now();
+  const made = (id: string, title: string, extra: object = {}) => ({ ...like, id, title, plainText: '', createdAt: now, updatedAt: now, ...extra });
+  const relation = (id: string, title: string) => made(id, title, { kind: 'relation', linkOrigin: 'explicit' });
+  const roles = (relationId: string, ids: number[], names: string[]) =>
+    ids.map((n, slot) => ({ id: `${relationId}-${slot}`, relationId, targetId: `e2e-f95-${n}`, targetBlockId: null, roleName: names[slot], sortOrder: slot }));
+  const rows = {
+    entities: [...[A, B, C].map((name, n) => made(`e2e-f95-${n}`, name)), relation(HUB_ID, HUB), relation(LINK_ID, LINK)],
+    placements: PLACES.map((spot, n) => ({ ...place, entityId: `e2e-f95-${n}`, ...spot })),
+    roles: [...roles(HUB_ID, [0, 1, 2], ['one', 'two', 'three']), ...roles(LINK_ID, [0, 2], ['source', 'target'])],
+  };
+  await showEditor(page);
+  await writeRows(page, rows);
+  try {
+    await reload(page);
+    await showWhiteboard(page);
+    // About 70%, so that all of it is in view on the narrowest window: there the board is under 400 px wide.
+    await page.click('.zoom-level');
+    for (let i = 0; i < 2; i++) await page.click('.zoom-controls button[aria-label="Zoom out"]');
+    await bring(page, ORIGIN);
+    await check();
+  } finally {
+    // At 100% again, for the flows after this one: the zoom is kept.
+    await showWhiteboard(page);
+    await page.click('.zoom-level');
+    await sleep(SAVE_MS);
+    await showEditor(page);
+    await writeRows(page, rows, true);
+    await reload(page);
+  }
+}
+
+async function onItsOwnCards({ page, platform }: Target): Promise<void> {
+  // Adding and taking out. The selection of the list and the editor stays where it was.
+  await makeGroup(page);
+  expect((await page.text('.item-row.selected .entity-name')) === A, 'the group changed what the list has selected');
+  // Shift+click selects no text of the page, even with a caret to stretch a selection from.
+  await page.evaluate(`getSelection().collapse(document.querySelector('.canvas-hint').firstChild, 0)`);
+  await click(page, C, SHIFT);
+  await grouped(page, [A, B, C], 'Shift+click');
+  expect((await page.evaluate<string>('getSelection().toString()')) === '', 'Shift+click selected text');
+  await click(page, C, CTRL);
+  await grouped(page, [A, B], 'Ctrl+click on a card of the group');
+  await click(page, HUB, CTRL);
+  await grouped(page, [A, B, HUB], 'Ctrl+click on an automatic hub');
+  await click(page, HUB, SHIFT);
+  await grouped(page, [A, B], 'Shift+click takes the hub out');
+  // Two quick toggles are not an opening.
+  const middle = await page.center(node(C));
+  await page.clickAt(middle, { modifiers: CTRL });
+  await page.clickAt(middle, { modifiers: CTRL, clickCount: 2 });
+  await sleep(300);
+  await grouped(page, [A, B], 'a Ctrl+double-click');
+
+  // Back to one, which is selected in the ordinary way; here it is not the one selected before.
+  await click(page, A, CTRL);
+  await plain(page, B, 'one card left');
+  // With no card selected, the first card clicked so is just selected.
+  await page.click('.edge-label button', LINK);
+  await plain(page, LINK_ID, 'a click on the link', '');
+  await click(page, B, CTRL);
+  await plain(page, B, 'Ctrl+click with no card selected');
+
+  // With a card asked for and not read yet: a Ctrl+click that only makes a group asks for nothing and leaves
+  // that one coming, which then ends the group. Back to one card is an ordinary selection, and the later one wins.
+  for (const backToOne of [false, true]) {
+    if (backToOne) await makeGroup(page);
+    else await select(page, A);
+    await sleep(SAVE_MS);
+    const read = await holdRead(page, platform);
+    await click(page, C);
+    await page.waitFor('window.e2eReadHeld', 'the read of the card clicked');
+    await click(page, B, CTRL);
+    if (backToOne) await eventually(() => seen(page), (s) => s.count === '' && s.shows === A, (s) => `back to one while a card is asked for: ${JSON.stringify(s)}`);
+    else await grouped(page, [A, B], 'Ctrl+click while a card is asked for');
+    await read();
+    await sleep(300);
+    await plain(page, backToOne ? A : C, backToOne ? 'the card left of the group, asked for last' : 'the card asked for before the Ctrl+click');
+  }
+
+  // What ends the group.
+  const ways: [string, () => Promise<unknown>, string, string?][] = [
+    ['a click on a card', () => click(page, C), C],
+    ['a click on the row selected already', async () => page.clickAt(await rowCenter(page, A)), A],
+    ['a click on a link', () => page.click('.edge-label button', LINK), LINK_ID, ''],
+    ['a click on the empty board', async () => page.clickAt(await bare(page)), A],
+    ['Escape', () => page.press('Escape'), A],
+    ['a switch of the view', async () => (await showEditor(page), showWhiteboard(page)), A],
+  ];
+  for (const [what, end, selected, outlined] of ways) {
+    await makeGroup(page);
+    await end();
+    await plain(page, selected, what, outlined);
+  }
+  await makeGroup(page);
+  await page.click('button', '+ Note');
+  await page.waitFor(`!!document.querySelector('.editor-pane .title-input')`, 'the new note');
+  await showWhiteboard(page);
+  await eventually(() => seen(page), (s) => s.outlined === '' && s.count === '' && s.pressed === '', (s) => `+ Note: ${JSON.stringify(s)}`);
+
+  // What doesn't: a pan, keys typed in a field, a right-click and its menu.
+  await makeGroup(page);
+  const from = await bare(page);
+  for (const [a, b] of [[from, { x: from.x + 40, y: from.y }], [{ x: from.x + 40, y: from.y }, from]]) {
+    await page.pointerDrag(a, b);
+  }
+  await grouped(page, [A, B], 'a pan');
+  await page.evaluate(`document.querySelector('.list-pane input').focus()`);
+  await page.press('Escape');
+  await page.press(' ');
+  await sleep(200);
+  await grouped(page, [A, B], 'Escape and Space in a field');
+  await rightClickAt(page, await page.center(node(C)));
+  await grouped(page, [A, B], 'a right-click');
+  await page.press('Escape');
+  await page.waitFor(MENU_CLOSED, 'the menu closed');
+  await grouped(page, [A, B], 'Escape in the menu');
+
+  // A plain drag moves only that card, and the group stays. Ctrl+Z after it undoes it as ever.
+  const [wasA, wasB] = [await placeOf(page, A), await placeOf(page, B)];
+  const grip = (await holdOf(page, B)).grip;
+  await page.pointerDrag(grip, { x: grip.x + 20, y: grip.y - 30 });
+  await eventually(() => placeOf(page, B), (p) => p !== wasB, () => 'a card of the group was not dragged');
+  expect((await placeOf(page, A)) === wasA, 'a drag of one card of the group moved another');
+  await grouped(page, [A, B], 'a drag');
+  await sleep(SAVE_MS);
+  await page.press('z', CTRL);
+  await eventually(() => placeOf(page, B), (p) => p === wasB, (p) => `Ctrl+Z left the card at ${p}, not ${wasB}`);
+  await grouped(page, [A, B], 'Ctrl+Z');
+  // Ctrl+Z while the press is held calls it off: nothing is taken out.
+  const onB = (await holdOf(page, B)).grip;
+  await page.mouse('mouseMoved', onB, { button: 'none', modifiers: CTRL });
+  await page.mouse('mousePressed', onB, { modifiers: CTRL, buttons: 1 });
+  await page.press('z', CTRL);
+  await page.mouse('mouseReleased', onB, { modifiers: CTRL, buttons: 0 });
+  await sleep(200);
+  await grouped(page, [A, B], 'Ctrl+Z during a Ctrl+press');
+  // A hand that shakes by 2 px drags nothing: it is a click.
+  await page.mouse('mousePressed', onB, { modifiers: CTRL, buttons: 1 });
+  await page.mouse('mouseMoved', { x: onB.x + 2, y: onB.y }, { modifiers: CTRL, buttons: 1 });
+  await page.mouse('mouseReleased', { x: onB.x + 2, y: onB.y }, { modifiers: CTRL, buttons: 0 });
+  await plain(page, A, 'a shaking Ctrl+click');
+  expect((await placeOf(page, B)) === wasB, 'a shaking Ctrl+click moved the card');
+
+  // The keyboard: Space is Ctrl+click, a held one only once; Enter is as ever.
+  await focus(page, B);
+  await page.press(' ');
+  await grouped(page, [A, B], 'Space');
+  await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, autoRepeat: true });
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+  await sleep(200);
+  await grouped(page, [A, B], 'Space held down');
+  await page.press(' ');
+  await plain(page, A, 'Space again');
+  await page.press('Enter');
+  await plain(page, B, 'Enter');
+
+  // A card removed drops out of the group, and Undo brings it back into it.
+  await makeGroup(page);
+  await click(page, C, CTRL);
+  await focus(page, C);
+  await page.press('Delete');
+  await grouped(page, [A, B], 'Delete on a card of the group');
+  await clickUndo(page);
+  await grouped(page, [A, B, C], 'Undo');
+  await page.press('Escape');
+  // The same with the selected card, which leaves no group: Undo brings it back, "+ Add" does not.
+  await makeGroup(page);
+  const wasAt = await placeOf(page, A);
+  const takeOffA = async () => {
+    await focus(page, A);
+    await page.press('Delete');
+    await plain(page, A, 'the selected card of a group of two taken off', '');
+  };
+  await takeOffA();
+  await clickUndo(page);
+  await grouped(page, [A, B], 'Undo of the card that ended the group');
+  await takeOffA();
+  await page.click('.canvas-add');
+  await plain(page, A, '+ Add after the card that ended the group');
+  // Back where it was, for what follows.
+  for (const where of [undefined, wasAt]) {
+    await sleep(SAVE_MS);
+    await page.press('z', CTRL);
+    await eventually(() => page.evaluate<boolean>(`!!document.querySelector('${node(A)}')`), (there) => there === !!where, () => `Ctrl+Z ${where ? 'did not bring the card back' : 'did not undo + Add'}`);
+  }
+  expect((await placeOf(page, A)) === wasAt, 'the card is not back where it was');
+
+  // What is being typed in the Inspector is hidden, not taken away, and saved.
+  await select(page, HUB, HUB_ID);
+  await page.waitFor(`!!document.querySelector('${EDITOR}')`, 'the editor of the relation');
+  await page.click(EDITOR);
+  await page.evaluate(`document.querySelector('${EDITOR}').dataset.f95 = 'kept'`);
+  await page.type('typed, then grouped');
+  await click(page, B, CTRL);
+  await grouped(page, [HUB, B], 'Ctrl+click while typing in the Inspector');
+  // A card clicked shows no focus ring, which would look like one more outline.
+  expect(await page.evaluate<boolean>(`document.activeElement.matches('.board-node:not(:focus-visible)')`), 'the Ctrl+click left a focus ring');
+  await sleep(SAVE_MS);
+  await page.press('Escape');
+  await plain(page, HUB_ID, 'Escape after typing', HUB);
+  expect((await page.text(`${EDITOR}[data-f95="kept"]`)).includes('typed, then grouped'), 'the editor of the Inspector was not kept');
+  await reload(page);
+  await showWhiteboard(page);
+  await select(page, HUB, HUB_ID);
+  await eventually(() => page.evaluate<string>(`document.querySelector('${EDITOR}')?.textContent ?? ''`), (t) => t.includes('typed, then grouped'), (t) => `what was typed is stored as "${t}"`);
+}
+
+/** On a painted board the group is painted, and adds no element however many cards are in it. */
+async function onPaintedBoard(page: Page): Promise<void> {
+  await page.click('.zoom-controls button', 'Fit');
+  await page.waitFor(PAINTED, 'a painted board');
+  const spot = (card: { at: { x: number; y: number } }) => middleOf(page, card.at);
+  /** A card of the grid (farBoard.ts puts them from {0, 9000}, 16 in a row). */
+  const inGrid = (n: number) => spot({ at: { x: (n % 16) * 260, y: 9000 + Math.floor(n / 16) * 150 } });
+  const edge = () => middleOf(page, { x: TWO.at.x - 100, y: TWO.at.y });
+  /** With nothing pointed at or focused, what is an element over the painting. */
+  const elements = async () => {
+    await page.mouse('mouseMoved', { x: 2, y: 2 }, { button: 'none' });
+    await page.evaluate('document.activeElement.blur()');
+    await sleep(200);
+    return page.count('.canvas-viewport *');
+  };
+  const count = (n: number) => eventually(() => seen(page), (s) => s.count === `${n} selected`, (s) => `on a painted board: ${JSON.stringify(s)}, not ${n}`);
+
+  await page.clickAt(await spot(ONE));
+  await eventually(() => seen(page), (s) => s.inspector.includes(ONE.name), (s) => `a painted card is not selected: ${JSON.stringify(s)}`);
+  const before = await elements();
+  const colour = await paintedAt(page, await edge());
+  /** The left side of a card of the grid, where its outline is. */
+  const sideOf = async (n: number) => {
+    const at = { x: (n % 16) * 260 - 100, y: 9000 + Math.floor(n / 16) * 150 };
+    return paintedAt(page, await middleOf(page, at));
+  };
+  const [member, outsider] = [await sideOf(40), await sideOf(100)];
+  await page.clickAt(await spot(TWO), { modifiers: CTRL });
+  await count(2);
+  // A press with no move before it, as a finger's: the element is made first.
+  const first = await inGrid(0);
+  await page.mouse('mousePressed', first, { modifiers: SHIFT, buttons: 1 });
+  await page.mouse('mouseReleased', first, { modifiers: SHIFT, buttons: 0 });
+  await count(3);
+  await page.clickAt(await inGrid(40), { modifiers: CTRL });
+  await count(4);
+  await page.clickAt(await inGrid(200), { modifiers: CTRL });
+  await count(5);
+  const after = await elements();
+  expect(after === before, `a group of 5 on a painted board: ${after} elements, not ${before}`);
+  expect((await paintedAt(page, await edge())) !== colour, 'a card of the group is not outlined in the painting');
+  expect((await sideOf(40)) !== member, 'another card of the group is not outlined in the painting');
+  expect((await sideOf(100)) === outsider, 'a card outside the group is outlined in the painting');
+  await page.press('Escape');
+  await eventually(async () => paintedAt(page, await edge()), (now) => now === colour, (now) => `the outline is left painted: ${now}, not ${colour}`);
+}
+
+export const boardSelectFlows: Flow[] = [
+  {
+    id: 'F95',
+    name: 'whiteboard: Ctrl or Shift and a click, or Space, select several cards: they are outlined and counted, the selection stays, and what is selected in the ordinary way, the empty board, Escape or a switch of the view ends it',
+    platforms: BOTH,
+    needs: ['F16'],
+    async run(target) {
+      const { page } = target;
+      await withOwnCards(target, () => onItsOwnCards(target));
+      await onLargeBoard(target, () => onPaintedBoard(page));
+    },
+  },
+];
