@@ -11,9 +11,8 @@ import {
   dropOnBoard,
   eventually,
   expect,
-  pickItem,
+  newNote,
   reload,
-  rightClickAt,
   rowCenter,
   showEditor,
   showWhiteboard,
@@ -155,21 +154,17 @@ export const whiteboardCoreFlows: Flow[] = [
   },
   {
     id: 'F90',
-    name: 'whiteboard: Fit pressed while the cards are still loading waits for them; a pan, a zoom or Show meanwhile wins over it, and leaving the board drops it',
+    name: 'whiteboard: while the cards are still loading, Fit, + Add and a drop from the list change nothing; Fit and + Add work once they are there',
     platforms: BOTH,
     needs: ['F16'],
     async run({ page, platform }) {
       const view = () => page.evaluate<string>(`document.querySelector('.canvas-world').style.transform`);
-      const scale = (of: string) => /scale\((.+)\)/.exec(of)![1];
       const cardsDrawn = () => eventually(() => page.count('.board-node'), (n) => n > 0, () => 'no cards once the board was read');
-      // A view of our own: what a Fit that took the loading board for an empty one would lose.
-      const ownView = async () => {
-        await showWhiteboard(page);
-        await page.click('.zoom-level');
-        await page.click('[aria-label="Zoom out"]');
-        await page.wheel(await page.center('.canvas-viewport'), 120);
-        await sleep(SAVE_MS);
-        return view();
+      const fitDisabled = () => page.count('.zoom-controls button:disabled');
+      const select = async (name: string) => {
+        await showEditor(page);
+        await page.clickAt(await rowCenter(page, name));
+        await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === ${JSON.stringify(name)}`, `"${name}" selected`);
       };
       /** Opens the board with its cards held back, runs `check`, then lets them come. `mine`: the view it opens with. */
       const whileLoading = async (mine: string, check: () => Promise<void>) => {
@@ -183,77 +178,56 @@ export const whiteboardCoreFlows: Flow[] = [
         } finally {
           await page.evaluate('window.e2eRelease()');
         }
-      };
-      const pressFit = async (mine: string) => {
-        await page.click('.zoom-controls button', 'Fit');
-        await sleep(SAVE_MS);
-        const now = await view();
-        expect(now === mine, `Fit before the cards were there moved the view: ${mine} -> ${now}`);
-      };
-
-      // Waits, then fits, and it is the fitted view that is kept.
-      let mine = await ownView();
-      await whileLoading(mine, () => pressFit(mine));
-      await cardsDrawn();
-      const fitted = await eventually(view, (now) => now !== mine, () => 'the waiting Fit did nothing');
-      await page.click('.zoom-controls button', 'Fit');
-      await sleep(SAVE_MS);
-      expect((await view()) === fitted, `the waiting Fit gave ${fitted}, a Fit with the cards there ${await view()}`);
-      await reload(page);
-      await showWhiteboard(page);
-      await eventually(view, (now) => now === fitted, (now) => `the fitted view was not kept: ${fitted} -> ${now}`);
-
-      // Leaving the board drops it: nothing was saved, and nothing is fitted on the way back.
-      mine = await ownView();
-      await whileLoading(mine, async () => {
-        await pressFit(mine);
-        await showEditor(page);
-      });
-      await showWhiteboard(page);
-      await cardsDrawn();
-      await sleep(SAVE_MS);
-      expect((await view()) === mine, `back on the board: ${await view()}, not ${mine}`);
-      await reload(page);
-      await showWhiteboard(page);
-      await eventually(view, (now) => now === mine, (now) => `the view left while loading was not kept: ${mine} -> ${now}`);
-
-      // A move by hand, after it, wins.
-      const hands: Array<[string, () => Promise<void>]> = [
-        ['a scroll', async () => page.wheel(await page.center('.canvas-viewport'), 80)],
-        ['a drag', async () => {
-          const at = await page.center('.canvas-viewport');
-          await page.pointerDrag(at, { x: at.x + 50, y: at.y + 30 });
-        }],
-        ['the + button', () => page.click('[aria-label="Zoom in"]')],
-      ];
-      for (const [what, move] of hands) {
-        mine = await ownView();
-        let moved = '';
-        await whileLoading(mine, async () => {
-          await pressFit(mine);
-          await move();
-          // A drag's last step renders after the release: read at its first, the rest looked like the Fit.
-          await sleep(SAVE_MS);
-          moved = await view();
-          expect(moved !== mine, `${what} did not move the loading board`);
-        });
         await cardsDrawn();
-        await sleep(SAVE_MS);
-        expect((await view()) === moved, `after ${what}, the waiting Fit still ran: ${moved} -> ${await view()}`);
-      }
+      };
+      await newNote(page, 'F90 Add');
 
-      // So does Show on the whiteboard: it moves to the card, at the zoom there was.
-      mine = await ownView();
-      await whileLoading(mine, async () => {
-        await pressFit(mine);
-        await rightClickAt(page, await rowCenter(page, 'E2E Alpha'));
-        await pickItem(page, 'Show on the whiteboard');
-        await sleep(SAVE_MS);
-      });
+      // A view of our own, not the one a Fit gives, with E2E Alpha, which is on the board, selected.
+      await select('E2E Alpha');
+      await showWhiteboard(page);
       await cardsDrawn();
-      await eventually(view, (now) => now !== mine, () => 'Show did not move the board');
+      await page.click('.zoom-controls button', 'Fit');
+      await page.click('[aria-label="Zoom out"]');
+      await page.wheel(await page.center('.canvas-viewport'), 60);
       await sleep(SAVE_MS);
-      expect(scale(await view()) === scale(mine), `the waiting Fit ran over Show: ${mine} -> ${await view()}`);
+      const mine = await view();
+      const place = (await card(page, 'E2E Alpha'))!;
+      expect(place, 'no card to keep in place');
+      const unchanged = async (when: string) => {
+        await eventually(view, (now) => now === mine, (now) => `${when}, the view moved: ${mine} -> ${now}`);
+        const now = await card(page, 'E2E Alpha');
+        expect(!!now && Math.abs(now.x - place.x) < 2 && Math.abs(now.y - place.y) < 2, `${when}, the card moved: ${JSON.stringify({ place, now })}`);
+      };
+
+      await whileLoading(mine, async () => {
+        await page.click('.zoom-controls button', 'Fit');
+        expect((await view()) === mine, `Fit before the cards were there moved the view: ${mine} -> ${await view()}`);
+        expect((await fitDisabled()) === 1, 'Fit is not disabled while the cards are loading');
+        expect(!(await page.count('.canvas-add')), '+ Add was offered for a note that may be on the board already');
+        const middle = await page.center('.canvas-viewport');
+        await page.html5Drag(await rowCenter(page, 'E2E Alpha'), { x: middle.x + 60, y: middle.y + 40 });
+      });
+      await unchanged('once the cards were there');
+      await sleep(SAVE_MS);
+      await reload(page);
+      await showWhiteboard(page);
+      await cardsDrawn();
+      await unchanged('after a reload');
+
+      // Once they are there, both work.
+      await select('F90 Add');
+      await whileLoading(mine, async () => {
+        expect(!(await page.count('.canvas-add')), '+ Add was offered while the cards were loading');
+      });
+      expect((await fitDisabled()) === 0, 'Fit is still disabled with the cards there');
+      await page.click('.canvas-add');
+      await page.waitFor(await cardExpr('F90 Add'), 'the card that + Add puts on the board');
+      await page.click('.zoom-controls button', 'Fit');
+      await eventually(view, (now) => now !== mine, () => 'Fit did nothing with the cards there');
+      // Back as it was, for the flows after.
+      await page.click('.board-node .card-title', 'F90 Add');
+      await page.press('Delete');
+      await page.waitFor(`!${await cardExpr('F90 Add')}`, 'the added card removed');
       await page.click('.zoom-level');
     },
   },

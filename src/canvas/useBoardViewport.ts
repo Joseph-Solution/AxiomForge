@@ -1,14 +1,13 @@
 // The whiteboard's pan and zoom: drag the background or scroll to pan, Ctrl/⌘+scroll to zoom. Kept
 // per board with the database (T1.8, src/ui/viewState.ts).
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { graphStore } from '../store';
 import { useLatest } from '../ui/useLatest';
 import { viewSettings } from '../ui/viewSettings';
 import { DEFAULT_VIEWPORT, clampZoom, parseViewport, readSetting, viewportKey, type Viewport } from '../ui/viewState';
 import type { BoardNode, Point } from './board';
 import { defaultWhiteboardId } from './boardData';
-import { waitingFit } from './waitingFit';
 
 /**
  * Each board's pan and zoom as last shown in this session, across editor ↔ whiteboard toggles. The
@@ -33,7 +32,6 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
   const kept = useRef<Viewport | null>(null);
   const pan = useRef<{ pointerId: number; startX: number; startY: number; origin: Viewport } | null>(null);
   const latest = useLatest(viewport);
-  const [waiting] = useState(() => waitingFit<readonly BoardNode[]>());
 
   // The board, once its pan and zoom are known: it is never drawn at the default, then moved.
   useEffect(() => {
@@ -71,12 +69,6 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
     return () => observer.disconnect();
   }, [ref]);
 
-  /** A pan, a zoom or Show: it wins over a Fit still waiting for the cards. */
-  const move = useCallback((next: SetStateAction<Viewport>) => {
-    waiting.cancel();
-    setViewport(next);
-  }, [waiting]);
-
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -84,16 +76,16 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
       event.preventDefault();
       if (event.ctrlKey || event.metaKey) {
         const rect = el.getBoundingClientRect();
-        move((v) => zoomAround(v, v.k * Math.exp(-event.deltaY * 0.002), event.clientX - rect.left, event.clientY - rect.top));
+        setViewport((v) => zoomAround(v, v.k * Math.exp(-event.deltaY * 0.002), event.clientX - rect.left, event.clientY - rect.top));
       } else {
         const dx = event.shiftKey ? event.deltaY : event.deltaX;
         const dy = event.shiftKey ? 0 : event.deltaY;
-        move((v) => ({ ...v, x: v.x - dx, y: v.y - dy }));
+        setViewport((v) => ({ ...v, x: v.x - dx, y: v.y - dy }));
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [ref, move]);
+  }, [ref]);
 
   const toWorld = useCallback(
     (clientX: number, clientY: number): Point => {
@@ -112,7 +104,7 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
   /** What is in the middle of the view stays there. */
   const zoomTo = (zoom: (now: number) => number) => {
     const { width, height } = ref.current!.getBoundingClientRect();
-    move((v) => zoomAround(v, zoom(v.k), width / 2, height / 2));
+    setViewport((v) => zoomAround(v, zoom(v.k), width / 2, height / 2));
   };
   const zoomBy = (factor: number) => zoomTo((k) => k * factor);
   const resetZoom = () => zoomTo(() => 1);
@@ -120,11 +112,11 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
   /** This world point in the middle, at the same zoom. */
   const centerOn = (point: Point) => {
     const { width, height } = ref.current!.getBoundingClientRect();
-    move((v) => ({ ...v, x: width / 2 - point.x * v.k, y: height / 2 - point.y * v.k }));
+    setViewport((v) => ({ ...v, x: width / 2 - point.x * v.k, y: height / 2 - point.y * v.k }));
   };
 
   /** Frame every node. */
-  const frame = (nodes: readonly BoardNode[]) => {
+  const fit = (nodes: readonly BoardNode[]) => {
     if (nodes.length === 0) return setViewport(DEFAULT_VIEWPORT);
     const rect = ref.current!.getBoundingClientRect();
     // Not Math.min(...nodes): a call takes only so many arguments.
@@ -137,8 +129,6 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
     const k = clampZoom(Math.min(1, (rect.width - pad * 2) / (maxX - minX), (rect.height - pad * 2) / (maxY - minY)));
     setViewport({ k, x: rect.width / 2 - ((minX + maxX) / 2) * k, y: rect.height / 2 - ((minY + maxY) / 2) * k });
   };
-  const fit = (nodes: readonly BoardNode[] | undefined) => waiting.press(nodes, frame);
-  const cardsArrived = (nodes: readonly BoardNode[]) => waiting.arrived(nodes, frame);
 
   const panHandlers = {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
@@ -150,7 +140,7 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
       const p = pan.current;
       if (!p || p.pointerId !== event.pointerId) return;
-      move({ ...p.origin, x: p.origin.x + event.clientX - p.startX, y: p.origin.y + event.clientY - p.startY });
+      setViewport({ ...p.origin, x: p.origin.x + event.clientX - p.startX, y: p.origin.y + event.clientY - p.startY });
     },
     onPointerUp: (event: PointerEvent<HTMLDivElement>) => {
       if (pan.current?.pointerId === event.pointerId) pan.current = null;
@@ -160,5 +150,5 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
     },
   };
 
-  return { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, cardsArrived, panHandlers };
+  return { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers };
 }
