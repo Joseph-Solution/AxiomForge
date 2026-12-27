@@ -8,13 +8,11 @@ import type { OpenLinkDetail } from '../editor/relationLinkExt';
 import type { BlockMove, MovedBlocks } from '../ui/blockMoveSteps';
 import { graphStore } from '../store';
 import { useLatest } from '../ui/useLatest';
-import type { PendingDraft } from './pendingDraft';
 import { TitleSaver } from './titleSaver';
 
 interface EntityEditorProps {
   entity: Entity;
   autofocus?: boolean;
-  draft?: PendingDraft | null;
   compact?: boolean;
   onError: (error: unknown) => void;
   onOpenLink: (link: OpenLinkDetail) => void;
@@ -26,7 +24,7 @@ interface EntityEditorProps {
   onEdit?: () => void;
 }
 
-export function EntityEditor({ entity, autofocus = false, draft = null, compact = false, onError, onOpenLink, reveal = null, onMove, onEdit }: EntityEditorProps) {
+export function EntityEditor({ entity, autofocus = false, compact = false, onError, onOpenLink, reveal = null, onMove, onEdit }: EntityEditorProps) {
   const entityId = entity.id;
   const [title, setTitle] = useState(entity.title ?? '');
   const titleRef = useLatest(title);
@@ -75,7 +73,6 @@ export function EntityEditor({ entity, autofocus = false, draft = null, compact 
         initialContent={entity.content}
         recreateAs={recreateAs}
         autofocus={autofocus}
-        draft={draft}
         compact={compact}
         placeholder={
           isRelation

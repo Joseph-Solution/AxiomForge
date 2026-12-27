@@ -17,6 +17,7 @@ import { quoted } from './ui/entitySteps';
 import { latestRun } from './ui/latestRun';
 import { UserNotice, damagedEditsNotice } from './ui/notice';
 import { SwitchIntent } from './ui/switchIntent';
+import { endTyping, typingShows } from './ui/typedAhead';
 import { useKeptSetting } from './ui/useKeptSetting';
 import { useLatest } from './ui/useLatest';
 import { CENTER_VIEW_KEY, DEFAULT_CENTER_VIEW, parseCenterView, type CenterView } from './ui/viewState';
@@ -28,8 +29,6 @@ import { useGraphUndo } from './app/useGraphUndo';
 import { useNotifications } from './app/useNotifications';
 import { useTransferActions } from './app/useTransferActions';
 import { guardUnsavedEdits } from './app/unsavedGuard';
-import { PendingPane } from './workspace/PendingPane';
-import { PendingDraft, type NewEntityKind } from './workspace/pendingDraft';
 import './App.css';
 
 const loadWhiteboard = () => import('./canvas/Whiteboard').then((m) => ({ default: m.Whiteboard }));
@@ -74,12 +73,8 @@ export default function App() {
   const selectedId = selected?.id ?? null;
   // Updated together with `selected` (not during render) so refresh() never sees a stale id.
   const selectedIdRef = useRef<string | null>(null);
-  const [pending, setPending] = useState<PendingDraft | null>(null);
-  const [pendingOpen, setPendingOpen] = useState(false);
-  const pendingRef = useRef<PendingDraft | null>(null);
 
   const setSelectedEntity = useCallback((entity: Entity | null) => {
-    if (pendingRef.current?.entityId && pendingRef.current.entityId !== entity?.id) void pendingRef.current.abandon();
     selectedIdRef.current = entity?.id ?? null;
     setSelected(entity);
     if (entity) setPicks((n) => n + 1); // one deleted only drops out
@@ -96,6 +91,8 @@ export default function App() {
   }, [intent, setSelectedEntity]);
 
   const { error, toast, reportError, showToast, clearToast, clearError } = useNotifications();
+  // Text typed ahead for an entity whose editor the centre no longer shows is named (ui/typedAhead.ts).
+  useEffect(() => typingShows(centerView === 'editor' ? selectedId : null), [centerView, selectedId]);
   const { openFolders, setFolderOpen, loadOpenFolders } = useOpenFolders();
 
   const readList = useCallback(
@@ -144,25 +141,6 @@ export default function App() {
     showToast,
   });
 
-  const startDraft = useCallback(
-    (kind: NewEntityKind) => {
-      pendingRef.current?.leave();
-      const draft = new PendingDraft({
-        kind,
-        saveBody: (id, content) => graphStore.saveContent(id, content),
-        onError: reportError,
-        onClose: () => {
-          if (pendingRef.current === draft) setPendingOpen(false);
-        },
-      });
-      pendingRef.current = draft;
-      setPending(draft);
-      setPendingOpen(true);
-      return draft;
-    },
-    [reportError],
-  );
-
   const { create, remove, pin, restore, purge } = useEntityActions({
     intent,
     pendingSaved,
@@ -175,7 +153,6 @@ export default function App() {
     setShowTrash,
     setCenterView,
     setFolderOpen,
-    startDraft,
     refresh,
     reportError,
     showToast,
@@ -272,7 +249,6 @@ export default function App() {
       // No await from this check to the switch: an edit typed in between would be left behind.
       if (!stillAsked()) return;
       if (selectedIdRef.current === id) setSelected(fresh);
-      if (view !== 'editor' && pendingRef.current?.entityId) void pendingRef.current.abandon();
       setToShow(null); // the board opened again later stays where it was left
       setCenterView(view);
     },
@@ -383,48 +359,45 @@ export default function App() {
             ))}
           </div>
         </div>
-        <div className="center-body">
-          {!ready ? (
-            <section className="pane editor-pane empty-state">
-              <p className="muted">Opening your graph…</p>
-            </section>
-          ) : centerView === 'whiteboard' ? (
-            <LazyBoundary key={`whiteboard-${restores}`} fallback={LOADING_VIEW} onError={reportError} onRetry={retryWhiteboard}>
-              <Whiteboard
-                key={restores}
-                selected={selected}
-                focusId={focusId}
-                onSelect={(id) => void select(id)}
-                onOpen={(id) => void openInEditor(id)}
-                onDelete={(entity) => void remove(entity)}
-                onError={reportError}
-                onUndoable={offerUndo}
-                onNewNote={(card) => create('note', null, card)}
-                show={toShow}
-                picks={picks}
-                onGroup={setGroupCount}
-              />
-            </LazyBoundary>
-          ) : selected ? (
-            <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={reportError} onRetry={retryEntityPane}>
-              <EntityPane
-                key={selected.id}
-                entity={selected}
-                draft={pending?.entityId === selected.id ? pending : null}
-                onError={reportError}
-                onOpenLink={openLink}
-                reveal={reveal?.entityId === selected.id ? reveal : null}
-                onMove={moving}
-                onEdit={intent.typed}
-              />
-            </LazyBoundary>
-          ) : (
-            <section className="pane editor-pane empty-state">
-              <p className="muted">Select a note, or create one with + Note.</p>
-            </section>
-          )}
-          {pending && pendingOpen && <PendingPane key={pending.key} draft={pending} />}
-        </div>
+        {!ready ? (
+          <section className="pane editor-pane empty-state">
+            <p className="muted">Opening your graph…</p>
+          </section>
+        ) : centerView === 'whiteboard' ? (
+          <LazyBoundary key={`whiteboard-${restores}`} fallback={LOADING_VIEW} onError={reportError} onRetry={retryWhiteboard}>
+            <Whiteboard
+              key={restores}
+              selected={selected}
+              focusId={focusId}
+              onSelect={(id) => void select(id)}
+              onOpen={(id) => void openInEditor(id)}
+              onDelete={(entity) => void remove(entity)}
+              onError={reportError}
+              onUndoable={offerUndo}
+              onNewNote={(card) => create('note', null, card)}
+              show={toShow}
+              picks={picks}
+              onGroup={setGroupCount}
+            />
+          </LazyBoundary>
+        ) : selected ? (
+          <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={(e) => (reportError(e), endTyping())} onRetry={retryEntityPane}>
+            <EntityPane
+              key={selected.id}
+              entity={selected}
+              autofocus={selected.id === justCreatedId}
+              onError={reportError}
+              onOpenLink={openLink}
+              reveal={reveal?.entityId === selected.id ? reveal : null}
+              onMove={moving}
+              onEdit={intent.typed}
+            />
+          </LazyBoundary>
+        ) : (
+          <section className="pane editor-pane empty-state">
+            <p className="muted">Select a note, or create one with + Note.</p>
+          </section>
+        )}
       </main>
 
       <InspectorPanel

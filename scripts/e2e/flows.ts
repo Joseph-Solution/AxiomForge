@@ -12,7 +12,6 @@ import { boardRemoveFlows } from './flows/boardRemove';
 import { boardNewNoteFlows } from './flows/boardNewNote';
 import { boardResizeFlows } from './flows/boardResize';
 import { boardSelectFlows } from './flows/boardSelect';
-import { createTypingFlows } from './flows/createTyping';
 import { dragCancelFlows } from './flows/dragCancel';
 import { farBoardFlows } from './flows/farBoard';
 import type { Flow } from './flows/helpers';
@@ -24,6 +23,7 @@ import { oneTabFlows } from './flows/oneTab';
 import { outlineAndBlocksFlows } from './flows/outlineAndBlocks';
 import { startupAndTransferFlows } from './flows/startupAndTransfer';
 import { trashAndScaleFlows } from './flows/trashAndScale';
+import { typedAheadFlows } from './flows/typedAhead';
 import { undoAndBoardFlows } from './flows/undoAndBoard';
 import { whiteboardCoreFlows } from './flows/whiteboardCore';
 
@@ -46,7 +46,7 @@ export const flows: Flow[] = [
   ...boardRemoveFlows,
   ...boardResizeFlows,
   ...boardNewNoteFlows,
-  ...createTypingFlows,
+  ...typedAheadFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,
