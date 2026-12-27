@@ -33,6 +33,7 @@ import { TitleSaver } from '../src/workspace/titleSaver';
 import { loadBoardData } from '../src/canvas/boardData';
 import { BackupError, parseBackup } from '../src/store/backup';
 import type { SyncKeyValue } from '../src/store/staging';
+import { placementStep, type PlacementChange } from '../src/canvas/placementSteps';
 import { describeRandomSequences } from './randomSequences';
 import { buildSampleGraph, graphOf } from './backupGraph';
 import { addEntity, bodyWithChips, duringLayoutRecovery, duringTitleRecovery, failWrite, keepStagedCopies, stopAnswering, stopClock, typeLink, type SeedableStore } from './helpers';
@@ -4629,7 +4630,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         next.close();
       });
 
-      test('what another window did since stays: a newer move of the card, and an undo no longer fits', async () => {
+      test('a newer move of one card since voids the whole call, and an undo no longer fits', async () => {
         const { profile, store, a, b, viewId, at, move, reopen } = await board();
         const other = profile.open();
         await other.init();
@@ -4639,13 +4640,13 @@ export function describeStoreContract(harness: StoreHarness): void {
         await move(other, a, 50); // newer; b is still the first window's
         other.close();
         const first = await reopen();
-        expect(await first.xs()).toEqual([50, 8]);
+        expect(await first.xs()).toEqual([50, 100]);
 
         // An undo staged after that move, of a state the card isn't in.
         stopAnswering(first.next);
         void first.next.setPlacements(viewId, [{ entityId: a, placement: at(a, 0), expect: at(a, 7) }]);
         const second = await reopen();
-        expect(await second.xs()).toEqual([50, 8]);
+        expect(await second.xs()).toEqual([50, 100]);
         second.next.close();
       });
 
@@ -4660,7 +4661,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         next.close();
       });
 
-      test('a card or a board gone since is left out, and the rest is saved', async () => {
+      test('a call with a card gone for good, or for a board gone since, is dropped whole; the others are saved', async () => {
         const { profile, store, a, b, viewId, at, reopen } = await board();
         const other = profile.open();
         await other.init();
@@ -4668,11 +4669,14 @@ export function describeStoreContract(harness: StoreHarness): void {
         const noBoard = newId();
         void store.setPlacements(noBoard, [{ entityId: b, placement: { ...at(b, 1), viewId: noBoard } }]);
         void store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }, { entityId: b, placement: at(b, 8) }]);
+        const c = await addEntity(other, 'C');
+        void store.setPlacements(viewId, [{ entityId: c, placement: at(c, 9) }]);
         await other.deleteEntity(a);
         await other.purgeEntities([a]);
         other.close();
         const { next, xs } = await reopen();
-        expect(await xs()).toEqual([null, 8]);
+        expect(await xs()).toEqual([null, 100]);
+        expect((await next.getPlacements(viewId)).find((p) => p.entityId === c)?.x).toBe(9);
         expect(await next.getPlacements(noBoard)).toEqual([]);
         next.close();
       });
@@ -4716,7 +4720,7 @@ export function describeStoreContract(harness: StoreHarness): void {
       const restore: Array<() => void> = [];
       afterEach(() => restore.splice(0).forEach((undo) => undo()));
 
-      test('a move init couldn’t save doesn’t come back over a newer one it did save; its other cards do (I-11)', async () => {
+      test('a move init couldn’t save is void, as a whole, once a newer one of one of its cards is saved (I-11)', async () => {
         const { store, a, b, viewId, at, move, reopen } = await board();
         stopAnswering(store);
         void store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }, { entityId: b, placement: at(b, 8) }]);
@@ -4726,7 +4730,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         first.next.close();
         for (let start = 0; start < 2; start++) {
           const { next, xs } = await reopen();
-          expect(await xs()).toEqual([50, 8]);
+          expect(await xs()).toEqual([50, 100]);
           next.close();
         }
       });
@@ -4746,7 +4750,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         second.next.close();
       });
 
-      test('cards another window moves or takes off the board while init saves them stay so, and the rest is saved (I-12)', async () => {
+      test('cards another window moves or takes off the board while init saves them stay so, and none of that call is written (I-12)', async () => {
         for (const settled of [true, false]) {
           const { profile, store, a, b, viewId, at, move, reopen } = await board();
           const c = await addEntity(store, 'C');
@@ -4765,11 +4769,86 @@ export function describeStoreContract(harness: StoreHarness): void {
             });
           for (const prepare of [during, undefined]) {
             const { next, xs } = await reopen(prepare);
-            expect(await xs()).toEqual([50, 8]);
+            expect(await xs()).toEqual([50, 100]);
             expect((await next.getPlacements(viewId)).map((p) => p.entityId).sort()).toEqual([a, b].sort());
             next.close();
           }
         }
+      });
+
+      /** A card with a size and a style of its own. */
+      const sized = (p: ViewPlacement): ViewPlacement => ({ ...p, width: 200, height: 90, styleJson: '{"color":"red"}' });
+      const stored = async (s: IGraphStore, viewId: string, id: string) => (await s.getPlacements(viewId)).find((p) => p.entityId === id) ?? null;
+
+      test('a write takes only the parts it names; a change needs the card on the board, putting one there does not (decision #143)', async () => {
+        const { store, a, viewId, at } = await board();
+        await store.setPlacements(viewId, [{ entityId: a, placement: sized(at(a, 0)) }]);
+        await store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7), only: ['at'] }]);
+        expect(await stored(store, viewId, a)).toMatchObject({ x: 7, width: 200, height: 90, styleJson: '{"color":"red"}' });
+        await store.setPlacements(viewId, [{ entityId: a, placement: { ...at(a, 99), styleJson: '{"hidden":true}' }, only: ['style'] }]);
+        expect(await stored(store, viewId, a)).toMatchObject({ x: 7, width: 200, styleJson: '{"hidden":true}' });
+        await store.setPlacements(viewId, [{ entityId: a, placement: at(a, 20), only: ['at', 'style'], adds: true }]);
+        expect(await stored(store, viewId, a)).toMatchObject({ x: 20, width: 200, styleJson: '{}' });
+        await store.setPlacements(viewId, [{ entityId: a, placement: at(a, 30), only: [], adds: true }]); // a hub pinned already
+        expect(await stored(store, viewId, a)).toMatchObject({ x: 20, width: 200 });
+
+        await store.removePlacement(viewId, a);
+        const change = store.setPlacements(viewId, [{ entityId: a, placement: at(a, 40), only: ['at'] }]);
+        await expect(change).rejects.toBeInstanceOf(StateChangedError);
+        expect(await stored(store, viewId, a)).toBeNull();
+        await store.setPlacements(viewId, [{ entityId: a, placement: sized(at(a, 40)), only: ['at'], adds: true }]);
+        expect(await stored(store, viewId, a)).toMatchObject({ x: 40, width: 200, height: 90, styleJson: '{"color":"red"}' });
+      });
+
+      test('a step over several cards is refused whole, and its undo and redo restore what was there', async () => {
+        const { store, a, b, viewId, at, move } = await board();
+        await store.setPlacements(viewId, [{ entityId: a, placement: sized(at(a, 0)) }]);
+        await store.removePlacement(viewId, b);
+        const refused = store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7), only: ['at'] }, { entityId: b, placement: at(b, 8), only: ['at'] }]);
+        await expect(refused).rejects.toBeInstanceOf(StateChangedError);
+        expect((await stored(store, viewId, a))?.x).toBe(0);
+
+        const changes: PlacementChange[] = [a, b].map((id) => ({ entityId: id, placement: at(id, 50), only: ['at', 'style'], adds: true }));
+        const step = placementStep(store, viewId, changes, store.setPlacements(viewId, changes), { label: 'l', what: 'w' });
+        for (let n = 0; n < 2; n++) {
+          await step.undo();
+          expect(await stored(store, viewId, a)).toMatchObject({ x: 0, width: 200, styleJson: '{"color":"red"}' });
+          expect(await stored(store, viewId, b)).toBeNull();
+          await step.redo!();
+          expect(await stored(store, viewId, a)).toMatchObject({ x: 50, width: 200, styleJson: '{}' });
+          expect(await stored(store, viewId, b)).toMatchObject({ x: 50 });
+        }
+        await store.removePlacement(viewId, a);
+        await move(store, b, 60);
+        await expect(step.undo()).rejects.toBeInstanceOf(StateChangedError);
+        expect((await stored(store, viewId, b))?.x).toBe(60);
+      });
+
+      test('a checked write from nothing to nothing for a card that is gone is refused', async () => {
+        const { store, b, viewId, at } = await board();
+        const gone = newId();
+        const call = store.setPlacements(viewId, [{ entityId: gone, placement: null, expect: null }, { entityId: b, placement: at(b, 7) }]);
+        await expect(call).rejects.toBeInstanceOf(StateChangedError);
+        expect((await stored(store, viewId, b))?.x).toBe(100);
+      });
+
+      test('the next start writes a staged call by the same rules, and one it refuses takes no other with it', async () => {
+        const { profile, store, a, b, viewId, at, reopen } = await board();
+        await store.setPlacements(viewId, [{ entityId: a, placement: sized(at(a, 0)) }]);
+        const c = await addEntity(store, 'C'); // not on the board
+        const other = profile.open();
+        await other.init();
+        await other.removePlacement(viewId, b);
+        other.close();
+        stopAnswering(store);
+        void store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7), only: ['at'] }]);
+        void store.setPlacements(viewId, [{ entityId: b, placement: at(b, 8), only: ['at'] }]); // taken off the board
+        void store.setPlacements(viewId, [{ entityId: c, placement: at(c, 9), only: ['at', 'style'], adds: true }]);
+        const { next } = await reopen();
+        expect(await stored(next, viewId, a)).toMatchObject({ x: 7, width: 200, styleJson: '{"color":"red"}' });
+        expect(await stored(next, viewId, b)).toBeNull();
+        expect((await stored(next, viewId, c))?.x).toBe(9);
+        next.close();
       });
 
       test('a card placed or taken off by itself since stays so too', async () => {
@@ -4905,7 +4984,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             for (const r of reports) r.mockRestore();
           }
           const x = async (id: string) => (await next.getPlacements(viewId)).find((p) => p.entityId === id)?.x ?? null;
-          return { next, report, xs: [await x(a), await x(b)], left: [storage.getItem(`${key}:layout`), storage.getItem(key)] };
+          return { next, report, xs: [await x(a), await x(b)], left: [storage.getItem(`${key}:layout`), storage.getItem(key), storage.getItem(`${key}:layout:calls`)] };
         };
         return { store, a, b, viewId, at, start, open: () => profile.open(), staging: profile.staging };
       };
@@ -4928,12 +5007,12 @@ export function describeStoreContract(harness: StoreHarness): void {
           const { next, xs, left: rest } = await start();
           expect(xs).toEqual([7, null]);
           expect([await next.getUiState('centerView'), await next.getUiState('viewport:v1')]).toEqual(['whiteboard', null]);
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
         }
       });
 
-      test('they never replace what was saved since; the rest of the same move is still saved', async () => {
+      test('they never replace what was saved since, and none of the same move is saved', async () => {
         const { store, a, viewId, at, start } = await left(({ a, b, viewId }) => ({
           layout: {
             placements: [{ id: 'one', at: Date.now() + 5, viewId, writes: [a, b].map((id) => ({ entityId: id, placement: { viewId, entityId: id, x: 7, y: 0, styleJson: '{}' } })) }],
@@ -4946,9 +5025,9 @@ export function describeStoreContract(harness: StoreHarness): void {
         await store.setUiState('centerView', 'editor');
         store.close();
         const { next, xs, left: rest } = await start();
-        expect(xs).toEqual([50, 7]);
+        expect(xs).toEqual([50, 100]);
         expect([await next.getUiState('centerView'), await next.getUiState('kept')]).toEqual(['editor', 1]);
-        expect(rest).toEqual([null, null]);
+        expect(rest).toEqual([null, null, null]);
         next.close();
       });
 
@@ -4984,7 +5063,7 @@ export function describeStoreContract(harness: StoreHarness): void {
           expect(await Promise.all(['one', 'two', 'three', 'four'].map((key) => next.getUiState(key)))).toEqual([null, null, 3, 4]);
           expect((await next.listSummaries()).map((s) => s.name).sort()).toEqual(['B', 'Kept']);
           expect((await next.getEntity(a))!.content).toBe(textDoc('A'));
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
         }
       });
@@ -4997,7 +5076,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         const { next, left: rest } = await start();
         expect(await next.getEntity(a)).toMatchObject({ title: 'A', content: textDoc('typed') });
         expect((await next.getEntity(b))!.content).toBe(textDoc('typed too'));
-        expect(rest).toEqual([null, null]);
+        expect(rest).toEqual([null, null, null]);
         next.close();
       });
 
@@ -5007,7 +5086,7 @@ export function describeStoreContract(harness: StoreHarness): void {
           store.close();
           const { next, xs, left: rest } = await start();
           expect(xs).toEqual([0, 100]);
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
         }
       });
@@ -5071,7 +5150,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             expect((await next.getRelationRoles(relationId)).map((r) => r.targetId).sort()).toEqual([a, b].sort());
             expect((await next.listSummaries({ search: 'Alpha body B' })).map((s) => s.id)).toEqual([a]); // in its text, the link's name too
             expect((await next.getEntity(b))!.content).toBe(textDoc('typed in B')); // the rest is still saved
-            expect(rest).toEqual([null, null]);
+            expect(rest).toEqual([null, null, null]);
 
             expect(report.damagedEdits).toEqual([{ name: 'A', copyId: expect.any(String) }]);
             const copy = (await next.getEntity(report.damagedEdits[0].copyId))!;
@@ -5093,7 +5172,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             expect(report.damagedEdits).toEqual([]);
             expect((await next.getEntity(a))!.content).toBe(empty);
             expect((await next.getEntity(relationId))!.deletedAt).not.toBeNull();
-            expect(rest).toEqual([null, null]);
+            expect(rest).toEqual([null, null, null]);
             next.close();
           }
         });
@@ -5117,7 +5196,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             const { next, report, left: rest } = await start();
             expect(report.damagedEdits).toEqual([]);
             expect((await next.getEntity(a))!.content).toBe(content);
-            expect(rest).toEqual([null, null]);
+            expect(rest).toEqual([null, null, null]);
             expect((await next.listSummaries({ kind: 'note' })).map((s) => s.name).sort()).toEqual(['A', 'B']);
             next.close();
           });
@@ -5193,7 +5272,7 @@ export function describeStoreContract(harness: StoreHarness): void {
           staging.storage.setItem(staging.key, JSON.stringify({ [a]: { content: { value: '{"type":', at: later() } } }));
           const { next, report, left: rest } = await start();
           expect(report.damagedEdits).toEqual([]);
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
         });
 
@@ -5207,7 +5286,7 @@ export function describeStoreContract(harness: StoreHarness): void {
           expect(copy.title).toBe('Damaged unsaved edits');
           expect(codeOf(copy.content)).toBe(cut);
           expect((await next.getEntity(a))!.content).toBe(textDoc('A'));
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
           const again = await start();
           expect(again.report.damagedEdits).toEqual([]);
@@ -5233,7 +5312,7 @@ export function describeStoreContract(harness: StoreHarness): void {
           const { next, xs, left: rest } = await start();
           expect(xs).toEqual([0, 7]);
           expect(await Promise.all(['centerView', 'blank', 'zoom'].map((k) => next.getUiState(k)))).toEqual(['editor', 1, 2]);
-          expect(rest).toEqual([null, null]);
+          expect(rest).toEqual([null, null, null]);
           next.close();
         }
       });
@@ -5248,11 +5327,12 @@ export function describeStoreContract(harness: StoreHarness): void {
         store.close();
         const { next, xs, left: rest } = await start();
         expect(xs).toEqual([0, 100]);
-        expect(rest).toEqual([newer, null]);
+        expect(rest).toEqual([newer, null, null]);
         stopAnswering(next);
         void next.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }]);
         const again = await start();
         expect(again.xs).toEqual([7, 100]);
+        expect(again.left[0]).toBe(newer); // settling its own call, under the other key, didn't remove it
         again.next.close();
       });
     });

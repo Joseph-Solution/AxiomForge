@@ -119,9 +119,10 @@ export async function replayStagedEdits(host: ReplayHost): Promise<DamagedEdit[]
 }
 
 /**
- * Write the card placements and view settings a reload or close cut off, oldest first. What no
- * longer fits (the card moved since an undo was staged, its entity or board is gone) is dropped;
- * what fails stays staged for the next start. Neither blocks this one. Other windows go on writing
+ * Write the card placements and view settings a reload or close cut off, oldest first, each call
+ * whole or not at all. What no longer fits (a card of it written since, moved since an undo was
+ * staged, or no longer on the board; its entity or board gone) is dropped, that call only; what
+ * fails stays staged for the next start. Neither blocks this one. Other windows go on writing
  * meanwhile, so whether something newer has landed is asked in the very transaction that writes,
  * of the stamps the database keeps: what is staged can't tell for sure.
  */
@@ -131,16 +132,18 @@ export async function replayStagedLayout(host: ReplayHost): Promise<void> {
     try {
       const done = await host.write(async (tx) => {
         const onBoard = (await tx.listViews()).some((view) => view.id === call.viewId);
-        const now = host.stagedLayout.current(call); // other windows take from it what they moved since
-        if (!now || !onBoard) return now;
+        const now = host.stagedLayout.current(call); // another window may have settled it meanwhile
+        if (!now) return null;
         const ids = now.writes.map((w) => w.entityId);
         const landed = await tx.getPlacementStamps(now.viewId, ids);
         const existing = await tx.existingIds(ids);
-        const left = now.writes.filter((w, i) => landed[i] < now.stamp && (w.expect !== undefined || existing.has(w.entityId)));
-        await putPlacements(tx, now.viewId, left, now.stamp);
-        return now;
+        // It landed itself (only its staged copy stayed), something newer did, or a card is gone for good.
+        if (!onBoard || ids.some((id, i) => landed[i] >= now.stamp || !existing.has(id))) return { call: now, written: false };
+        await putPlacements(tx, now.viewId, now.writes, now.stamp);
+        return { call: now, written: true };
       });
-      if (done) host.stagedLayout.settlePlacements(done);
+      if (done?.written) host.stagedLayout.settlePlacements(done.call);
+      else if (done) host.stagedLayout.dropPlacements(done.call);
     } catch (error) {
       if (error instanceof StateChangedError) {
         // The undo of a move that couldn't be saved waits with it: dropped, the move would come back.

@@ -11,12 +11,13 @@ import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
+import { UserNotice } from '../ui/notice';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
 import { BoardLayer, type BoardActions } from './BoardLayer';
 import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes, ringAround, withHidden, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
-import { StateChangedError } from '../store/interface';
+import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
@@ -150,29 +151,35 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     (changes: PlacementChange[], text: { label: string; what: string }, { toast = false } = {}) => {
       const written = graphStore.setPlacements(viewId!, changes);
       onUndoable(placementStep(graphStore, viewId!, changes, written, text), written, { toast });
-      return written;
+      return written.catch((error: unknown) => {
+        // Refused for a card a change found off the board: the only thing these writes check, but for add's.
+        if (!(error instanceof StateChangedError) || changes.some((c) => 'expect' in c)) throw error;
+        throw new UserNotice(`A card is no longer on the board, so ${text.what} wasn’t saved.`);
+      });
     },
     [viewId, onUndoable],
   );
-  const save = useCallback(
-    (placement: ViewPlacement, text: { label: string; what: string }) =>
-      place([{ entityId: placement.entityId, placement }], text).catch(latest.current.onError),
-    [place, latest],
-  );
+  /**
+   * The board names what it sets (`only`), and `adds` for a write that puts a card on the board. Whether the
+   * card is there already is the store's to say, never the loaded data's, which may be behind.
+   */
+  const putting = (placement: ViewPlacement, only: readonly PlacementPart[] = ['at', 'style']): PlacementChange => ({ entityId: placement.entityId, placement, only, adds: true });
 
   /**
    * Adds a card the board doesn't show, only if the store has what the board believes (its hidden placement, or
-   * none): the board may be behind, after an Undo not read yet. A card there after all is what was asked for:
-   * no error, and its stored placements are returned.
+   * none): the board may be behind, after an Undo not read yet. Refused, it reads what is stored: a card there
+   * after all is what was asked for (its stored placements are returned), else it tries once more with that.
    */
-  const add = async (placement: ViewPlacement, text: { label: string; what: string }, options?: { toast: boolean }) => {
-    const { entityId } = placement;
+  const add = async (change: PlacementChange, text: { label: string; what: string }, options?: { toast: boolean }) => {
+    const { entityId } = change;
+    const attempt = (believed: readonly ViewPlacement[]) => place([{ ...change, expect: believed.find((p) => p.entityId === entityId) ?? null }], text, options);
     try {
-      await place([{ entityId, placement, expect: data?.placements.find((p) => p.entityId === entityId) ?? null }], text, options);
+      await attempt(data?.placements ?? []);
     } catch (error) {
-      const stored = error instanceof StateChangedError ? await graphStore.getPlacements(viewId!) : [];
-      if (!stored.some((p) => p.entityId === entityId && !isHiddenPlacement(p))) throw error;
-      return stored;
+      if (!(error instanceof StateChangedError)) throw error;
+      const stored = await graphStore.getPlacements(viewId!);
+      if (stored.some((p) => p.entityId === entityId && !isHiddenPlacement(p))) return stored;
+      await attempt(stored);
     }
   };
 
@@ -216,7 +223,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const stored = data?.placements.find((p) => p.entityId === node.id);
     // Dragging an automatic hub pins it: from now on it has its own placement.
     const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
-    place([{ entityId: node.id, placement }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
+    // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
+    place([{ entityId: node.id, placement, only: ['at'], adds: node.hideOnRemove }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
       .then(
         () =>
           setOverrides((current) =>
@@ -256,7 +264,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           styleJson: withHidden(loaded?.styleJson, true),
         };
         const text = { label: `Hid “${node.label}” on the board`, what: `hiding “${node.label}”` };
-        await place([{ entityId: node.id, placement }], text, { toast: true });
+        await place([putting(placement, ['style'])], text, { toast: true });
       } else {
         if (!loaded) return;
         const text = { label: `Removed “${node.label}” from the board`, what: `the removal of “${node.label}” from the board` };
@@ -280,19 +288,20 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const kinds = new Map<string, Entity['kind']>();
     for (const { roles } of data.relations) for (const r of roles) if (r.target) kinds.set(r.targetId, r.target.kind);
     const spots = ringAround(hub, hub.hidden.length); // card top-left corners
-    const placements = hub.hidden.map((id, i) =>
-      placementAt(viewId, { id, kind: kinds.get(id) ?? 'note' }, { x: spots[i].x + CARD_W / 2, y: spots[i].y + CARD_H / 2 }),
+    const changes = hub.hidden.map((id, i) =>
+      putting(placementAt(viewId, { id, kind: kinds.get(id) ?? 'note' }, { x: spots[i].x + CARD_W / 2, y: spots[i].y + CARD_H / 2 })),
     );
-    // An automatic hub is pinned where it is, so it doesn't jump to the new members' centroid.
-    if (!hub.placed) placements.push({ viewId, entityId: hub.id, x: Math.round(hub.x), y: Math.round(hub.y), styleJson: '{}' });
+    // An automatic hub is pinned where it is, so it doesn't jump to the new members' centroid. One pinned
+    // already keeps all it has.
+    if (!hub.placed) changes.push(putting({ viewId, entityId: hub.id, x: Math.round(hub.x), y: Math.round(hub.y), styleJson: '{}' }, []));
     const text = { label: `Showed the hidden members of “${hub.label}”`, what: `showing the hidden members of “${hub.label}”` };
-    place(placements.map((p) => ({ entityId: p.entityId, placement: p })), text).catch(onError);
+    place(changes, text).catch(onError);
   };
 
   /** Show an upgraded 2-node link as a hub card at its label. */
   const expand = (edge: BoardEdge, at: Point) => {
     const text = { label: `Showed “${edge.label || 'the link'}” as a hub card`, what: `showing “${edge.label || 'the link'}” as a hub card` };
-    if (viewId) void save(placementAt(viewId, { id: edge.relationId, kind: 'relation' }, at), text);
+    if (viewId) place([putting(placementAt(viewId, { id: edge.relationId, kind: 'relation' }, at))], text).catch(onError);
   };
 
   // ------------------------------------------------------------ the pointer on a painted board
@@ -354,7 +363,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       const text = nodesById.get(dropped.id)?.placed
         ? { label: `Moved ${name}`, what: `the move of ${name}` }
         : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
-      void save(placementAt(viewId, dropped, toWorld(event.clientX, event.clientY), existing), text);
+      place([putting(placementAt(viewId, dropped, toWorld(event.clientX, event.clientY), existing))], text).catch(onError);
     } catch (e) {
       onError(e);
     }
@@ -367,7 +376,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const name = `“${getDisplayName(selected)}”`;
     // One hidden on this board keeps its size and style, as when it is dropped.
     const existing = data?.placements.find((p) => p.entityId === selected.id);
-    add(placementAt(viewId, selected, at, existing), { label: `Added ${name} to the board`, what: `adding ${name} to the board` }).catch(onError);
+    add(putting(placementAt(viewId, selected, at, existing)), { label: `Added ${name} to the board`, what: `adding ${name} to the board` }).catch(onError);
   };
 
   /** Show on the whiteboard, from the list (boardData.ts). What it adds is a change like any other, with its Undo. */
@@ -378,7 +387,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const name = `“${request.name}”`;
     const text = hidden ? { label: `Showed ${name} on the board`, what: `showing ${name} on the board` } : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
     // Found there after all: bring it into the middle, not the spot that was chosen for a new one.
-    add(placement, text, { toast: true })
+    // One hidden on this board is shown where it is stored: only its style changes.
+    add(putting(placement, hidden ? ['style'] : undefined), text, { toast: true })
       .then((stored) => stored && centerOn(showOnBoard(viewId!, request, { placements: stored }, board!, center()).at))
       .catch(onError);
   });

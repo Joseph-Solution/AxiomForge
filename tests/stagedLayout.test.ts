@@ -10,6 +10,8 @@ import { memoryKeyValue, StagedLayout, type SyncKeyValue } from '../src/store/st
 import { addEntity, duringLayoutRecovery, stopAnswering } from './helpers';
 
 const LAYOUT = 'axiomforge:staged:staging-test:layout';
+/** This build's staged calls, which older builds don't read; theirs, and the settings, are under LAYOUT. */
+const CALLS = `${LAYOUT}:calls`;
 
 async function storeOn(staging: SyncKeyValue | null, now?: () => number) {
   const factory = new IDBFactory();
@@ -36,11 +38,11 @@ describe('staged layout', () => {
     const staging = memoryKeyValue();
     const { store, viewId, writes } = await storeOn(staging);
     const calls = [store.setPlacements(viewId, writes), store.setUiState('centerView', 'whiteboard')];
-    const kept = JSON.parse(staging.getItem(LAYOUT)!); // nothing was awaited yet
-    expect(kept.placements).toMatchObject([{ viewId, writes }]);
-    expect(kept.settings).toMatchObject({ centerView: { text: '"whiteboard"' } });
+    // Nothing was awaited yet. An older build would write a call whole, so it must find none under its key.
+    expect(JSON.parse(staging.getItem(CALLS)!).placements).toMatchObject([{ viewId, writes }]);
+    expect(JSON.parse(staging.getItem(LAYOUT)!)).toMatchObject({ placements: [], settings: { centerView: { text: '"whiteboard"' } } });
     await Promise.all(calls);
-    expect(staging.getItem(LAYOUT)).toBeNull();
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
   });
 
   test('an older call that lands keeps what a newer one staged, for the same card and setting', async () => {
@@ -54,9 +56,8 @@ describe('staged layout', () => {
     await Promise.resolve();
     stopAnswering(store);
     await Promise.all(first);
-    const kept = JSON.parse(staging.getItem(LAYOUT)!);
-    expect(kept.placements).toMatchObject([{ writes: to(2) }]);
-    expect(kept.settings).toMatchObject({ k: { text: '2' } });
+    expect(JSON.parse(staging.getItem(CALLS)!).placements).toMatchObject([{ writes: to(2) }]);
+    expect(JSON.parse(staging.getItem(LAYOUT)!).settings).toMatchObject({ k: { text: '2' } });
     expect(await afterReload()).toBe(2);
   });
 
@@ -68,7 +69,7 @@ describe('staged layout', () => {
     void store.setPlacements(viewId, to(0, 7)); // an undo of a move to 7: the card is at 5
     void store.setUiState('centerView', 'whiteboard');
     expect(await afterReload()).toBe(5);
-    expect(staging.getItem(LAYOUT)).toBeNull(); // or it would be undone once the card is at 7
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]); // or it would be undone once the card is at 7
   });
 
   test('an add that expects no card still lands after a restart', async () => {
@@ -77,7 +78,7 @@ describe('staged layout', () => {
     stopAnswering(store);
     void store.setPlacements(viewId, [{ ...writes[0], expect: null }]);
     expect(await afterReload()).toBe(7);
-    expect(staging.getItem(LAYOUT)).toBeNull();
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
   });
 
   test('the next start doesn’t repeat a call that landed, from its own window, while it was starting', async () => {
@@ -87,7 +88,7 @@ describe('staged layout', () => {
     void store.setPlacements(viewId, to(9));
     let reads = 0;
     // Listed at the start; gone when its turn comes.
-    const landing: SyncKeyValue = { ...staging, getItem: (key) => (key === LAYOUT && ++reads > 1 ? null : staging.getItem(key)) };
+    const landing: SyncKeyValue = { ...staging, getItem: (key) => (key === CALLS && ++reads > 1 ? null : staging.getItem(key)) };
     expect(await afterReload(landing)).toBeUndefined(); // the card isn't on the board
     expect(reads).toBeGreaterThan(1);
   });
@@ -115,7 +116,7 @@ describe('staged layout', () => {
     stopAnswering(store);
     void store.setPlacements(viewId, to(1));
     void store.setPlacements(viewId, to(2));
-    const refused = JSON.parse(staging.getItem(LAYOUT)!).placements[1];
+    const refused = JSON.parse(staging.getItem(CALLS)!).placements[1];
     const next = open();
     const logged = spyOn(console, 'error').mockImplementation(() => {});
     duringLayoutRecovery(next, (_write, n) => {
@@ -125,7 +126,7 @@ describe('staged layout', () => {
     await next.init();
     logged.mockRestore();
     expect((await next.getPlacements(viewId))[0].x).toBe(0);
-    expect(JSON.parse(staging.getItem(LAYOUT)!).placements).toMatchObject([{ writes: to(1) }]);
+    expect(JSON.parse(staging.getItem(CALLS)!).placements).toMatchObject([{ writes: to(1) }]);
   });
 
   test('a move that failed is no longer staged once a newer one was saved', async () => {
@@ -142,7 +143,7 @@ describe('staged layout', () => {
     await next.init();
     logged.mockRestore();
     expect((await next.getPlacements(viewId))[0].x).toBe(2);
-    expect(staging.getItem(LAYOUT)).toBeNull();
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
   });
 
   test('only older calls for the same cards of the same board are settled by a call, or hold it back', () => {
@@ -158,23 +159,30 @@ describe('staged layout', () => {
     layout.stagePlacements(landed);
     layout.settlePlacements(landed);
     expect(layout.placements().map(({ id, writes }) => [id, ...writes.map((w) => w.entityId)])).toEqual([
-      ['newer', 'A'],
-      ['board', 'A'],
+      ['board', 'A'], // oldest first
       ['card', 'C'],
-      ['older', 'C'],
-    ]);
+      ['newer', 'A'],
+    ]); // 'older' went whole, its C too: half a call is never written
+  });
+
+  test('a call of no cards goes once it has landed, like any other', async () => {
+    const staging = memoryKeyValue();
+    const { store, viewId } = await storeOn(staging);
+    await store.setPlacements(viewId, []);
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
   });
 
   test('only what is whole is read: each part of a staged move is checked', () => {
     const p = { viewId: 'V', entityId: 'A', x: 1, y: 2, width: null, height: 3, styleJson: '{}' };
     const write = { entityId: 'A', placement: p };
     const call = (changed: object = {}) => ({ id: 'call', stamp: 5, viewId: 'V', writes: [write], ...changed });
-    const read = (one: unknown) => new StagedLayout({ getItem: () => JSON.stringify({ version: 2, placements: [one], settings: {} }), setItem() {}, removeItem() {} }, 'k').placements();
+    const read = (one: unknown) => new StagedLayout({ getItem: (key) => (key === 'k' ? JSON.stringify({ version: 2, placements: [one], settings: {} }) : null), setItem() {}, removeItem() {} }, 'k').placements();
     const good = [
       call(),
       call({ writes: [] }),
-      call({ writes: [{ entityId: 'A', placement: null, expect: p }, { ...write, expect: null }] }),
+      call({ writes: [{ entityId: 'A', placement: null, expect: p }, { entityId: 'B', placement: { ...p, entityId: 'B' }, expect: null }] }),
       call({ writes: [{ entityId: 'A', placement: { viewId: 'V', entityId: 'A', x: 1, y: 2, styleJson: '{}' } }] }), // sizes are optional
+      call({ writes: [{ ...write, only: ['at', 'size', 'style'], adds: true }, { entityId: 'B', placement: null, only: [] }] }),
     ];
     for (const one of good) expect(read(one)).toEqual([one]);
     const placed = (changed: object) => call({ writes: [{ entityId: 'A', placement: { ...p, ...changed } }] });
@@ -183,9 +191,26 @@ describe('staged layout', () => {
       call({ writes: [{ placement: null }] }), call({ writes: [{ entityId: 'A' }] }), call({ writes: [{ ...write, expect: { ...p, y: null } }] }),
       placed({ viewId: 'W' }), placed({ entityId: 'B' }), placed({ x: null }), placed({ y: '2' }), placed({ width: 'wide' }), placed({ height: {} }), placed({ styleJson: null }),
     ];
+    bad.push(call({ writes: [{ ...write, only: 'at' }] }), call({ writes: [{ ...write, only: ['depth'] }] }), call({ writes: [{ ...write, adds: 'yes' }] }));
     for (const one of bad) expect(read(one)).toEqual([]);
     // Its own stamp goes before the time an older build kept, and before none at all.
     expect([call({ at: 3 }), call({ stamp: undefined, at: 3 }), call({ stamp: 'x' }), call({ stamp: -1 }), call({ stamp: 2 ** 60 })].map((one) => read(one)[0].stamp)).toEqual([5, 3, 1, 1, 1]);
+  });
+
+  test('a call that names one card twice is not read', () => {
+    const storage = memoryKeyValue();
+    const layout = new StagedLayout(storage, 'k');
+    const write = { entityId: 'A', placement: null };
+    layout.stagePlacements({ id: 'twice', stamp: 5, viewId: 'V', writes: [write, write] });
+    expect(layout.placements()).toEqual([]);
+  });
+
+  test('settling never removes what a newer build wrote under the same key', () => {
+    const storage = memoryKeyValue();
+    const newer = JSON.stringify({ version: 99, placements: [], settings: {} });
+    storage.setItem('k', newer);
+    new StagedLayout(storage, 'k').settleSetting('s', { stamp: 5, text: '1' });
+    expect(storage.getItem('k')).toBe(newer);
   });
 
   test('what is staged says in which form it is', () => {
@@ -239,7 +264,7 @@ describe('staged layout', () => {
     expect(staging.getItem(LAYOUT)).toContain('whiteboard');
     refuse.mockRestore();
     await store.setUiState('centerView', 'editor');
-    expect(staging.getItem(LAYOUT)).toBeNull();
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
   });
 
   test('without storage, with a full one or with an unreadable one, the writes go ahead', async () => {

@@ -1,10 +1,11 @@
 // Whiteboard placement, dragging, pan/zoom, edges, and double-click navigation (F16–F20).
 
-import { CTRL, sleep, type Page } from '../cdp';
+import { CTRL, SHIFT, sleep, type Page } from '../cdp';
 import type { Platform } from '../targets';
 import {
   BOTH,
   SAVE_MS,
+  WRITE_FAILED,
   card,
   cardExpr,
   clickUndo,
@@ -298,7 +299,208 @@ export const whiteboardCoreFlows: Flow[] = [
       await page.click('.zoom-level');
     },
   },
+  {
+    id: 'F92',
+    name: 'whiteboard: a card dropped again right after an Undo lands where it was dropped; a hub move that failed is not brought back by hiding the hub and showing it',
+    platforms: BOTH,
+    needs: ['F13', 'F16'],
+    async run({ page, platform }) {
+      /** Where a node is on the board, in its own coordinates, which a pan or a zoom doesn't change. '' if not drawn. */
+      const placeOf = (title: string) =>
+        page.evaluate<string>(`(() => {
+          const n = [...document.querySelectorAll('.board-node')].find((n) => n.getAttribute('aria-label') === ${JSON.stringify(title)});
+          return n ? n.style.left + ' ' + n.style.top : '';
+        })()`);
+      await newNote(page, 'F92 Drop');
+      await showWhiteboard(page);
+      await eventually(() => page.count('.board-node'), (n) => n > 0, () => 'no board');
+
+      // A drop again after an Undo that the board hasn't read: it still draws the card.
+      await dropOnBoard(page, 'F92 Drop', { x: -200, y: -120 });
+      await page.waitFor(await cardExpr('F92 Drop'), 'the dropped card');
+      await sleep(SAVE_MS);
+      const first = await placeOf('F92 Drop');
+      await holdBoard(page, platform);
+      try {
+        await page.evaluate('document.activeElement?.blur()');
+        await page.press('z', CTRL);
+        await page.waitFor(`document.querySelector('.toast')?.textContent.includes('Undone: Added “F92 Drop”')`, 'the Undo landed');
+        expect((await placeOf('F92 Drop')) === first, 'the read after Undo was not held back');
+        await dropOnBoard(page, 'F92 Drop', { x: 200, y: 120 });
+        await sleep(SAVE_MS);
+      } finally {
+        await page.evaluate('window.e2eRelease()');
+      }
+      await sleep(SAVE_MS);
+      const dropped = await placeOf('F92 Drop');
+      // Its middle (of a card's 200 × 76, at the board's zoom) is at the point it was let go, as dropOnBoard picks it.
+      const off = await page.evaluate<number>(`(() => {
+        const v = document.querySelector('.canvas-viewport').getBoundingClientRect();
+        const card = document.querySelector('.board-node[aria-label="F92 Drop"]');
+        const r = card.getBoundingClientRect();
+        const k = r.width / card.offsetWidth;
+        const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
+        return Math.hypot(r.left + 100 * k - clamp(v.left + v.width / 2 + 200, v.left + 80, v.right - 80),
+          r.top + 38 * k - clamp(v.top + v.height / 2 + 120, v.top + 80, v.bottom - 80));
+      })()`);
+      expect(off < 3 && dropped !== first, `the card is at "${dropped}", ${off} px from where it was dropped`);
+      expect(!(await page.count('.toast-error')), 'the drop showed an error');
+      await reload(page);
+      await showWhiteboard(page);
+      await eventually(() => placeOf('F92 Drop'), (now) => now === dropped, (now) => `after a reload the card is at "${now}", not "${dropped}"`);
+      await page.evaluate(`document.querySelector('[aria-label="Remove F92 Drop from the board"]').click()`);
+      await page.waitFor(`!(${await cardExpr('F92 Drop')})`, 'the card removed');
+
+      // A hub move that fails, with the hub hidden while it is under way. The hub: F13's relation of three, once
+      // two of its members are on the board.
+      const addBeta = !(await placeOf('E2E Beta'));
+      if (addBeta) await dropOnBoard(page, 'E2E Beta', { x: -120, y: 120 });
+      await page.waitFor(`!!document.querySelector('.board-node.hub [aria-label^="Hide "]')`, 'the hub of three members');
+      await sleep(SAVE_MS);
+      const name = await page.evaluate<string>(`document.querySelector('.board-node.hub:has([aria-label^="Hide "])').getAttribute('aria-label')`);
+      const hub = `.board-node.hub[aria-label=${JSON.stringify(name)}]`;
+      const dragHub = async (dx: number, dy: number) => {
+        await page.click('.zoom-controls button', 'Fit');
+        await sleep(SAVE_MS);
+        // A point of the hub that no card lies over.
+        const from = await page.evaluate<{ x: number; y: number }>(`(() => {
+          const hub = document.querySelector(${JSON.stringify(hub)});
+          const r = hub.getBoundingClientRect();
+          for (const fy of [0.5, 0.2, 0.8]) for (const fx of [0.5, 0.15, 0.85]) {
+            const at = { x: r.left + r.width * fx, y: r.top + r.height * fy };
+            const hit = document.elementFromPoint(at.x, at.y);
+            if (hit && hub.contains(hit) && !hit.closest('button')) return at;
+          }
+          throw new Error('the hub is covered');
+        })()`);
+        const to = { x: from.x + dx, y: from.y + dy };
+        await page.mouse('mouseMoved', from, { button: 'none' });
+        await page.mouse('mousePressed', from);
+        await page.mouse('mouseMoved', to, { buttons: 1 });
+        await page.mouse('mouseReleased', to);
+      };
+      // Still automatic. Hidden, then Show after an Undo the board hasn't read: it still draws no hub, and the
+      // store no longer has the hidden placement.
+      const landed = (what: string) => page.waitFor(`document.querySelector('.toast')?.textContent.includes('${what}:')`, `the ${what} landed`);
+      const key = async (k: string, modifiers: number) => {
+        await page.evaluate('document.activeElement?.blur()');
+        await page.press(k, modifiers);
+      };
+      await page.evaluate(`document.querySelector(${JSON.stringify(`${hub} [aria-label^="Hide "]`)}).click()`);
+      await page.waitFor(`!document.querySelector(${JSON.stringify(hub)})`, 'the automatic hub hidden');
+      await holdBoard(page, platform);
+      try {
+        await clickUndo(page);
+        await landed('Undone');
+        await rightClickAt(page, await rowCenter(page, name));
+        await pickItem(page, 'Show on the whiteboard');
+        await sleep(SAVE_MS);
+      } finally {
+        await page.evaluate('window.e2eRelease()');
+      }
+      await page.waitFor(`!!document.querySelector(${JSON.stringify(hub)})`, 'the hub shown');
+      expect(!(await page.count('.toast-error')), 'Show after an unread Undo showed an error');
+      await key('z', CTRL); // the showing: automatic again
+      await sleep(SAVE_MS);
+
+      // "+N hidden" on a hub that was placed meanwhile (a Redo the board hasn't read) leaves it where it was put.
+      const automatic = await placeOf(name);
+      await dragHub(40, 30);
+      await sleep(SAVE_MS);
+      const put = await placeOf(name);
+      await key('z', CTRL);
+      await eventually(() => placeOf(name), (now) => now === automatic, (now) => `the move was not undone: "${now}"`);
+      await holdBoard(page, platform);
+      try {
+        await key('z', CTRL | SHIFT);
+        await landed('Redone');
+        await page.evaluate(`document.querySelector(${JSON.stringify(`${hub} .hidden-badge`)}).click()`);
+        await sleep(SAVE_MS);
+      } finally {
+        await page.evaluate('window.e2eRelease()');
+      }
+      await eventually(() => placeOf(name), (now) => now === put, (now) => `after +N hidden the hub is at "${now}", not at "${put}"`);
+      for (let i = 0; i < 2; i++) {
+        await key('z', CTRL); // the members, then the move
+        await sleep(SAVE_MS);
+      }
+
+      await dragHub(40, 30); // pinned: from here on it has a stored place
+      await sleep(SAVE_MS);
+      const stored = await placeOf(name);
+      await failNextMove(page, platform);
+      await dragHub(-60, 50);
+      await page.evaluate(`document.querySelector(${JSON.stringify(`${hub} [aria-label^="Hide "]`)}).click()`);
+      await sleep(SAVE_MS);
+      await page.evaluate('window.e2eFail()');
+      await page.waitFor(`!!document.querySelector('.toast-error')`, 'the failed move reported');
+      await page.waitFor(`!document.querySelector(${JSON.stringify(hub)})`, 'the hub hidden');
+      await rightClickAt(page, await rowCenter(page, name));
+      await pickItem(page, 'Show on the whiteboard');
+      await eventually(() => placeOf(name), (now) => now === stored, (now) => `the hub is at "${now}", not at its stored place "${stored}"`);
+      // Automatic again for the flows after: undo the showing, the hiding and the first move.
+      for (let i = 0; i < 3; i++) {
+        await page.evaluate('document.activeElement?.blur()');
+        await page.press('z', CTRL);
+        await sleep(SAVE_MS);
+      }
+      await page.waitFor(`!!document.querySelector(${JSON.stringify(`${hub}.auto`)})`, 'the hub automatic again');
+      if (addBeta) await page.evaluate(`document.querySelector('[aria-label="Remove E2E Beta from the board"]').click()`);
+    },
+  },
 ];
+
+/**
+ * The next write of a card placement waits until window.e2eFail(), then fails. Writes made meanwhile
+ * queue behind it.
+ */
+async function failNextMove(page: Page, platform: Platform): Promise<void> {
+  if (platform === 'desktop') {
+    await page.evaluate(`(() => {
+      const send = window.fetch;
+      let fail, taken = false;
+      const gate = new Promise((resolve) => (fail = resolve));
+      window.fetch = async (url, init) => {
+        const request = String(url).includes('store_call') && JSON.parse(JSON.parse(init.body).request);
+        if (!taken && request && request.op === 'commit' && request.writes.placements.length > 0) {
+          taken = true;
+          await gate;
+          return send(url, { ...init, body: JSON.stringify({ request: JSON.stringify({ op: ${JSON.stringify(WRITE_FAILED)} }) }) });
+        }
+        return send(url, init);
+      };
+      window.e2eFail = () => { window.fetch = send; fail(); };
+    })()`);
+    return;
+  }
+  await page.evaluate(`(() => {
+    const put = IDBObjectStore.prototype.put;
+    let taken = false, fail = false;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      if (!taken && this.name === 'placements') {
+        taken = true;
+        const store = this;
+        // A transaction stays open as long as it has a request under way.
+        const wait = () => { store.count().onsuccess = () => (fail ? abort() : wait()); };
+        const abort = () => {
+          // What the app is told, and logs: the message the runner expects of a write made to fail.
+          Object.defineProperty(store.transaction, 'error', { value: new Error(${JSON.stringify(WRITE_FAILED)}) });
+          store.transaction.abort();
+        };
+        wait();
+      }
+      return request;
+    };
+    window.e2eFail = () => {
+      IDBObjectStore.prototype.put = put;
+      // Dexie's error for it prints as its class name alone: log its message, which the runner knows.
+      const log = console.error;
+      console.error = (...args) => log(...args.map((a) => (String(a?.message).includes(${JSON.stringify(WRITE_FAILED)}) ? a.message : a)));
+      fail = true;
+    };
+  })()`);
+}
 
 /**
  * Holds the board's cards back until window.e2eRelease(), while its pan and zoom still load: a large board, or a
