@@ -32,10 +32,12 @@ interface BoardLayerProps {
   menuId: string | null;
   /** Over a painted board (FarLayer.tsx): too small to read, so what is pointed at says its name. */
   far: boolean;
+  /** The root's text size in px, which the lines on a card go with. */
+  font: number;
   actions: BoardActions;
 }
 
-export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, actions }: BoardLayerProps) {
+export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, font, actions }: BoardLayerProps) {
   const highlighted = (id: string) => outlined.has(id);
   return (
     <>
@@ -59,7 +61,7 @@ export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, m
         <LoopLabel key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} asked={loop.id === menuId} far={far} actions={actions} />
       ))}
       {drawn.nodes.map((node) => (
-        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} actions={actions} />
+        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} font={font} actions={actions} />
       ))}
     </>
   );
@@ -122,7 +124,7 @@ const LoopLabel = memo(function LoopLabel({ loop, node, active, asked, far, acti
   );
 });
 
-const NodeView = memo(function NodeView({ node, active, pressed, asked, far, actions }: { node: BoardNode; active: boolean; pressed?: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
+const NodeView = memo(function NodeView({ node, active, pressed, asked, far, font, actions }: { node: BoardNode; active: boolean; pressed?: boolean; asked: boolean; far: boolean; font: number; actions: BoardActions }) {
   return (
     <div
       className={`board-node ${node.shape}${node.placed ? '' : ' auto'}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
@@ -150,7 +152,7 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
       }}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >
-      {node.shape === 'card' ? <CardBody node={node} /> : <span className="hub-label">{node.label}</span>}
+      {node.shape === 'card' ? <CardBody node={node} font={font} /> : <span className="hub-label">{node.label}</span>}
       {node.hidden.length > 0 && (
         <button className="hidden-badge" onClick={() => actions.showHidden(node)} title="Place the hidden members on the board">
           +{node.hidden.length} hidden
@@ -177,9 +179,9 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
   );
 });
 
-function CardBody({ node }: { node: BoardNode }) {
+function CardBody({ node, font }: { node: BoardNode; font: number }) {
   const snippet = useMemo(() => cardSnippet(node.entity), [node.entity]);
-  const lines = snippetLines(node.h);
+  const lines = snippetLines(node.h, font);
   return (
     <>
       <span className="card-title">{node.label}</span>

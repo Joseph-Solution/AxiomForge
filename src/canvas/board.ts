@@ -155,10 +155,10 @@ export function resized(from: Size, by: Point): Size {
   return nodeSize(false, { width: Math.round(from.w + by.x), height: Math.round(from.h + by.y) });
 }
 
-/** The whole lines of text a card this high has room for, under its title (App.css: .board-node, .card-title, .card-snippet). */
-export function snippetLines(h: number): number {
-  const rest = h - 2 - 16 - 20 - 2; // border, padding, title, gap
-  return Math.max(0, Math.floor(rest / 17));
+/** The whole lines of text a card this high has room for, under its title; `font` is the root's, in px (App.css: .board-node, .card-title, .card-snippet). */
+export function snippetLines(h: number, font = 16): number {
+  const rest = h - 2 - 16 - 1.25 * font - 2; // border, padding, title, gap
+  return Math.max(0, Math.floor(rest / (1.0625 * font)));
 }
 
 export function buildBoard({ placements, entities, relations }: BoardInput): Board {

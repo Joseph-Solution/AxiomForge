@@ -99,6 +99,13 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     };
   }, [callOff, rightSpentRef]);
 
+  // A change of the zoom calls the drag of a card or of its handle off: it was begun at another scale. A box goes on.
+  useEffect(() => {
+    if (!drag.current) return;
+    drag.current = null;
+    setDragged(null);
+  }, [zoom, setDragged]);
+
   /** The card shows what a write sets until the loaded data has it, or the write fails. */
   const follow = (write: Promise<unknown>) =>
     void write.then(
@@ -155,7 +162,11 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
-    if (!d.moved) return d.size ? undefined : onClick(d.id, d.toggles); // a press on the handle selects nothing
+    if (!d.moved) {
+      if (d.size) return; // a press on the handle selects nothing
+      event.currentTarget.focus({ preventScroll: true }); // a mouse has it there already; a finger or a pen not
+      return onClick(d.id, d.toggles);
+    }
     const by = { x: (event.clientX - d.startX) / zoom, y: (event.clientY - d.startY) / zoom };
     if (d.size) {
       const node = nodesById.get(d.id);

@@ -2007,10 +2007,10 @@ button:disabled {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
-/* Heights in pixels, and nothing shrinks: snippetLines (board.ts) counts the lines that fit by them. */
+/* Heights that go with the text size, and nothing shrinks: snippetLines (board.ts) counts the lines that fit by them. */
 .card-title {
   flex: none;
-  line-height: 20px;
+  line-height: 1.25rem;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2020,7 +2020,7 @@ button:disabled {
 .card-snippet {
   flex: none;
   font-size: 0.8rem;
-  line-height: 17px;
+  line-height: 1.0625rem;
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: var(--lines);

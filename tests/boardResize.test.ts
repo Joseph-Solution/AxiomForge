@@ -50,7 +50,12 @@ describe('the size of a card', () => {
 
   test('has room for whole lines of text only', () => {
     // 40 px of border, padding, title and gap, then 17 px a line.
-    expect([44, 56, 57, 73, 74, 76, 108, 200, 480].map(snippetLines)).toEqual([0, 0, 1, 1, 2, 2, 4, 9, 25]);
+    expect([44, 56, 57, 73, 74, 76, 108, 200, 480].map((h) => snippetLines(h))).toEqual([0, 0, 1, 1, 2, 2, 4, 9, 25]);
+  });
+
+  test('counts with the size of the text', () => {
+    // At 26 px the title is 32.5 px and a line 27.625 px.
+    expect([76, 80, 81, 108, 160, 480].map((h) => snippetLines(h, 26))).toEqual([0, 0, 1, 2, 3, 15]);
   });
 
   test('is written alone, and an empty one takes it away', () => {

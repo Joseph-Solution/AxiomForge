@@ -143,6 +143,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   // A large board zoomed far out is painted (docs/architecture/canvas.md#zoomed-far-out). Only what is being used is
   // an element over it: the piece under the pointer (a drag holds on to it), the focused one and the one with the menu. So
   // a click, a drag, a key or a menu is what it is on the elements.
+  const [font] = useState(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
   const [canPaint, setCanPaint] = useState(true);
   const cannotPaint = useCallback(() => setCanPaint(false), []);
   const far = canPaint && board !== null && isFar(viewport.k, board);
@@ -496,7 +497,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           onFocus={onFocus}
           onBlur={() => setFocusedId(null)}
         >
-          {elements && size && <BoardLayer drawn={elements} outlined={boxing.outlined} members={members} menuId={menuId} far={far} actions={actions} />}
+          {elements && size && <BoardLayer drawn={elements} outlined={boxing.outlined} members={members} menuId={menuId} far={far} font={font} actions={actions} />}
         </div>
 
         {boxing.rect && <div className="select-box" style={boxing.rect} />}

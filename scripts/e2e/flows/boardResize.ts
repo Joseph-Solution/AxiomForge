@@ -1,12 +1,12 @@
 // A card made larger or smaller by the handle at its corner (F99; docs/architecture/canvas.md#a-cards-size).
 
-import { sleep, type Page } from '../cdp';
+import { CTRL, sleep, type Page } from '../cdp';
 import type { Target } from '../targets';
 import { WAYS } from './dragCancel';
 import { ONE, PAINTED, bring, middleOf, onLargeBoard, paintedAt, zoomTo } from './farBoard';
 import { drag, gripOn, redo, toast, undo } from './boardGroup';
 import { A, B, C, HUB, at, click, grouped, makeGroup, node, plain, release, select, withOwnCards } from './boardSelect';
-import { BOTH, MENU_CLOSED, SAVE_MS, eventually, expect, holdWrites, menuItems, pickItem, reload, rightClickAt, showWhiteboard, type Flow } from './helpers';
+import { BOTH, MENU_CLOSED, SAVE_MS, eventually, expect, holdWrites, menuItems, pickItem, reload, rightClickAt, showEditor, showWhiteboard, type Flow } from './helpers';
 
 type Point = { x: number; y: number };
 type Box = { x: number; y: number; w: number; h: number };
@@ -326,6 +326,81 @@ async function text({ page }: Target): Promise<void> {
   expect((await linesOf(page, LONG.title)).cut, 'the long title is not cut with an ellipsis');
 }
 
+/** With a larger text size the lines on a card are higher, and fewer of them fit: none is cut. */
+async function largerText({ page }: Target): Promise<void> {
+  const reopen = async (size: string) => {
+    await page.evaluate(`document.documentElement.style.fontSize = '${size}'`);
+    await showEditor(page);
+    await showWhiteboard(page);
+    await page.waitFor(`!!document.querySelector('${node(LONG.title)}')`, 'the board opened again');
+  };
+  await reopen('26px');
+  const now = await page.evaluate<{ high: boolean; lines: number; inside: boolean }>(`(() => {
+    const card = document.querySelector(${JSON.stringify(node(LONG.title))});
+    const [title, text] = ['.card-title', '.card-snippet'].map((part) => card.querySelector(part));
+    const line = (e) => parseFloat(getComputedStyle(e).lineHeight);
+    return {
+      high: [title, text].every((e) => line(e) >= 1.2 * parseFloat(getComputedStyle(e).fontSize)),
+      lines: text.offsetHeight / line(text),
+      inside: text.offsetTop + text.offsetHeight <= card.clientHeight - 8,
+    };
+  })()`);
+  expect(now.high && now.inside && Math.abs(now.lines - 3) < 0.05, `with text of 26 px: ${JSON.stringify(now)}`);
+  await reopen('');
+}
+
+/** A finger's tap leaves the focus on the card, which shows the handle for the finger to drag. */
+async function touched({ page }: Target): Promise<void> {
+  const touch = (type: string, at?: Point) => page.send('Input.dispatchTouchEvent', { type, touchPoints: at ? [at] : [] });
+  const swipe = async (from: Point, by?: Point) => {
+    await touch('touchStart', from);
+    if (by) await touch('touchMove', { x: from.x + by.x, y: from.y + by.y });
+    await touch('touchEnd');
+    await sleep(150);
+  };
+  await page.mouse('mouseMoved', { x: 2, y: 2 }, { button: 'none' });
+  await page.evaluate('document.activeElement.blur()');
+  const [start, k] = [await boxOf(page, C), await zoomOf(page)];
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  try {
+    // After a drag by a finger the browser makes no mouse events of the next tap, which would focus the card.
+    await swipe(await gripOn(page, C), { x: -30, y: -20 });
+    const before = await boxOf(page, C);
+    await swipe(await gripOn(page, C));
+    const r = await rectOf(page, handle(C));
+    await swipe({ x: r.x + r.w / 2, y: r.y + r.h / 2 }, { x: 40 * k, y: 30 * k });
+    await sizedBy(page, C, before, { x: 40, y: 30 }, 'a tap, then a drag of the handle by a finger');
+  } finally {
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  await undo(page);
+  await undo(page); // of the drag of the card
+  await isBox(page, C, start, 'and their undo');
+}
+
+/** A zoom with a card or its handle held calls the drag off: nothing is written. */
+async function zoomHeld({ page }: Target): Promise<void> {
+  for (const held of ['handle', 'card']) {
+    const before = await boxOf(page, C);
+    let to: Point;
+    if (held === 'handle') to = await takeHandle(page, C, { x: 30, y: 25 });
+    else {
+      const from = await gripOn(page, C);
+      to = { x: from.x + 30, y: from.y + 25 };
+      await page.mouse('mousePressed', from, { buttons: 1 });
+      await page.mouse('mouseMoved', to, { buttons: 1 });
+    }
+    await eventually(() => boxOf(page, C), (now) => JSON.stringify(now) !== JSON.stringify(before), () => `the ${held} was not taken`);
+    await page.wheel(to, -100, CTRL);
+    await isBox(page, C, before, `a zoom with the ${held} held`);
+    await release(page, to);
+    await sleep(SAVE_MS);
+    await isBox(page, C, before, `the release after a zoom with the ${held} held`);
+    await page.click('.zoom-level');
+    await zoomTo(page, 0.69, at(0, 0));
+  }
+}
+
 async function zoomed({ page }: Target): Promise<void> {
   for (const k of [0.25, 2]) {
     await page.click('.zoom-level');
@@ -377,7 +452,7 @@ export const boardResizeFlows: Flow[] = [
       await withOwnCards(
         target,
         async () => {
-          for (const part of [handles, sizes, limits, calledOff, saving, defaultSize, text, zoomed]) {
+          for (const part of [handles, sizes, limits, calledOff, saving, defaultSize, text, largerText, touched, zoomHeld, zoomed]) {
             await part(target).catch((error: unknown) => {
               throw new Error(`${part.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
             });
