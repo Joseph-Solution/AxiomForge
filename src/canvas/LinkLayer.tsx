@@ -4,14 +4,14 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import type { Viewport } from '../ui/viewState';
 import type { BoardNode, Point } from './board';
-import { linkStart, linkTarget } from './linkDrag';
+import { linkStart } from './linkDrag';
 
 export interface LinkLine {
   sourceId: string;
   /** The pointer, in screen pixels from the board's top left corner. */
   at: Point;
-  /** Over the board itself, not a control over it: only then is a card marked. */
-  onBoard: boolean;
+  /** The card that letting go would link to, as useCardDrag.ts found it. */
+  targetId?: string;
 }
 
 export type DrawLine = (line: LinkLine | null) => void;
@@ -24,7 +24,7 @@ export function LinkLayer({ drawRef, nodesById, viewport: { x, y, k } }: { drawR
   const source = line && nodesById.get(line.sourceId);
   if (!line || !source) return null;
   const from = linkStart(source);
-  const target = line.onBoard ? linkTarget(nodesById.values(), source.id, { x: (line.at.x - x) / k, y: (line.at.y - y) / k }) : null;
+  const target = line.targetId ? nodesById.get(line.targetId) : null;
   return (
     <svg className="link-layer" aria-hidden="true">
       {target && <rect className="link-mark" data-target={target.id} x={target.x * k + x} y={target.y * k + y} width={target.w * k} height={target.h * k} rx={8 * k} />}

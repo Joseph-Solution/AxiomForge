@@ -14,18 +14,23 @@ type Box = Point & { w: number; h: number };
 const ORIGIN = { x: -16000, y: 9000 };
 const at = (x: number, y: number) => ({ x: ORIGIN.x + x, y: ORIGIN.y + y });
 
-const [SMALL, A, B, UNDER, OVER, FAR, GONE, HUB] = ['F103 Small', 'F103 A', 'F103 B', 'F103 Under', 'F103 Over', 'F103 Far', 'F103 Gone', 'F103 Hub'];
+const [SMALL, A, B, LOW, TOP, FAR, GONE, HUB] = ['F103 Small', 'F103 A', 'F103 B', 'F103 Low', 'F103 Top', 'F103 Far', 'F103 Gone', 'F103 Hub'];
+// Lies beside B, drawn before it (by its id), under the part of B's × that sticks out.
+const EDGE = 'F103 Aside';
 const CARDS = [
+  { name: EDGE, pos: at(202, 30) },
   { name: SMALL, pos: at(40, -130), size: { width: 120, height: 44 } },
   { name: A, pos: at(0, -40) },
   { name: B, pos: at(0, 90) },
-  { name: UNDER, pos: at(-20, -270) },
-  { name: OVER, pos: at(60, -240) },
+  { name: LOW, pos: at(-20, -270) },
+  { name: TOP, pos: at(60, -240) },
   { name: FAR, pos: at(0, 2000) },
   { name: GONE, pos: at(-230, 40) },
 ];
 const idOf = (name: string) => `e2e-f103-${name.slice(5).toLowerCase()}`;
 const MIDDLE = at(100, 40);
+// On the large board, partly under its source and painted before it there.
+const BESIDE = { id: 'e2e-g103-beside', name: 'F103 Beside', pos: { x: TWO.at.x + 130, y: TWO.at.y + 30 } };
 
 const rectOf = (page: Page, selector: string) =>
   page.evaluate<Box>(`(({ left, top, width, height }) => ({ x: left, y: top, w: width, h: height }))(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
@@ -70,11 +75,24 @@ async function drag(page: Page, from: string, to: string, extra: object = {}): P
   await up(page, spot, extra);
 }
 
+/**
+ * Waits until a write asked for now has landed. The store writes in turn, so whatever a gesture before this asked for
+ * has landed too. A note is pinned and the pin undone: no step is left behind, though nothing can be redone after.
+ */
+async function settled(page: Page): Promise<void> {
+  const label = await page.evaluate<string>(`document.querySelector('.entity-list [aria-label^="Pin "]').getAttribute('aria-label')`);
+  const pin = `[...document.querySelectorAll('.entity-list [aria-label^="Pin "]')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+  await page.evaluate(`${pin}.click()`);
+  await page.waitFor(`${pin}?.title === 'Unpin'`, 'a later write did not land');
+  await page.press('z', CTRL);
+  await page.waitFor(`${pin}?.title === 'Pin to the top'`, 'the pin was not undone');
+}
+
 /** Between a drag and its release: nothing but the line and the mark has changed. After it: nothing was made. */
 async function nothing(page: Page, what: string, act: () => Promise<void>): Promise<void> {
   const [lines, places, name] = [await links(page), await layout(page), await inspected(page)];
   await act();
-  await sleep(250);
+  await settled(page);
   expect(!(await lineShown(page)) && !(await marked(page)), `${what}: the line or the mark stayed`);
   expect((await links(page)) === lines, `${what}: ${await links(page)} lines, not ${lines}`);
   expect((await layout(page)) === places, `${what}: a card moved or changed its size`);
@@ -155,15 +173,62 @@ async function dragged({ page }: Target): Promise<void> {
   await start(page);
   const before = await links(page);
   // Of two cards on top of each other, the one drawn on top: asked of the page, at a point inside both.
-  const [under, over] = [await rectOf(page, node(UNDER)), await rectOf(page, node(OVER))];
+  const [under, over] = [await rectOf(page, node(LOW)), await rectOf(page, node(TOP))];
   const both = { x: (over.x + under.x + under.w) / 2, y: (over.y + under.y + under.h) / 2 };
   const top = await page.evaluate<string>(`document.elementFromPoint(${both.x}, ${both.y}).closest('.board-node').getAttribute('aria-label')`);
-  expect(top === UNDER || top === OVER, `no card of the two at the point: ${top}`);
+  expect(top === LOW || top === TOP, `no card of the two at the point: ${top}`);
   await pull(page, A, both, { pointerType: 'pen' });
   await eventually(() => marked(page), (id) => id === idOf(top), (id) => `over two cards the marked one is ${id}, not ${top}`);
   await up(page, both, { pointerType: 'pen' });
   await linked(page, A, top, 'a pen onto two cards');
   await linksAre(page, before + 1, 'a pen drag');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
+
+  // The upper card's corner is rounded: there the page shows the card beneath.
+  expect(top === TOP, `the card drawn on top is ${top}`);
+  const corner = { x: over.x + 1, y: over.y + 1 };
+  const hit = () => page.evaluate<string>(`document.elementFromPoint(${corner.x}, ${corner.y}).closest('.board-node').getAttribute('aria-label')`);
+  expect((await hit()) === LOW, `the corner of ${TOP} shows ${await hit()}`);
+  await pull(page, A, corner);
+  expect((await marked(page)) === idOf(LOW), `at the corner of ${TOP} the marked card is ${await marked(page)}`);
+  await up(page, corner);
+  await linked(page, A, LOW, 'a drop at a rounded corner');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
+
+  // A card's × is that card, also where it sticks out over another.
+  await pull(page, A, await cardMiddle(page, B));
+  const b = await rectOf(page, node(B));
+  const cross = { x: b.x + b.w + 6, y: b.y - 4 };
+  await move(page, cross);
+  const shows = await page.evaluate<string>(`((e) => (e.matches('.node-remove') ? e.closest('.board-node').getAttribute('aria-label') : e.className))(document.elementFromPoint(${cross.x}, ${cross.y}))`);
+  expect(shows === B, `the point beside ${B} shows ${shows}, not its ×`);
+  const edge = await rectOf(page, node(EDGE));
+  expect(cross.x > edge.x && cross.y > edge.y && cross.y < edge.y + edge.h, `${EDGE} is not under that point`);
+  expect((await marked(page)) === idOf(B), `over the × of ${B} the marked card is ${await marked(page)}`);
+  await up(page, cross);
+  await linked(page, A, B, 'a drop on a card’s ×');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
+
+  // Let go away from the last move: the release says which card.
+  await pull(page, A, await cardMiddle(page, SMALL));
+  await up(page, await cardMiddle(page, B));
+  await linked(page, A, B, 'a release away from the last move');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
+  // Far from the press with no move at all: a drag, not a press.
+  await page.mouse('mousePressed', await handleAt(page, A), { buttons: 1 });
+  await up(page, await cardMiddle(page, B));
+  await linked(page, A, B, 'a release with no move');
+  expect(!(await chooser(page)), 'a release far from the press opened the chooser');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
+
+  await pull(page, A, both);
+  await up(page, both);
+  await linked(page, A, top, 'the link made again');
   // Already linked: it is selected again, with no second line and no step.
   await click(page, B);
   await drag(page, A, top);
@@ -217,6 +282,11 @@ async function doesNothing({ page }: Target): Promise<void> {
       await page.mouse('mouseReleased', to, { button: 'right', buttons: 0 });
     }],
     ['a right button on a move', (to) => move(page, { x: to.x + 3, y: to.y }, { button: 'right', buttons: 3 })],
+    ['the main button let go while the middle one is held', async (to) => {
+      await page.mouse('mousePressed', to, { button: 'middle', buttons: 5 });
+      await up(page, to, { buttons: 4 });
+      await page.mouse('mouseReleased', to, { button: 'middle', buttons: 0 });
+    }],
     ['a lost capture', () => page.evaluate(`document.querySelector('.canvas-viewport').releasePointerCapture(1)`).then(() => move(page, target))],
     ['the window left', () => page.evaluate(`window.dispatchEvent(new Event('blur'))`).then(() => {})],
     // Any other change to the board: a card taken off it.
@@ -231,7 +301,7 @@ async function doesNothing({ page }: Target): Promise<void> {
     await move(page, { x: target.x + 2, y: target.y });
     expect(!(await lineShown(page)), `${what}: moving on brought the line back`);
     await up(page, target);
-    await sleep(200);
+    await settled(page);
     expect((await links(page)) === lines && (await inspected(page)) === name, `${what}: something was made or selected`);
     expect(!(await chooser(page)) && (await page.evaluate<boolean>(MENU_CLOSED)), `${what}: a menu or the chooser opened`);
   }
@@ -387,10 +457,22 @@ async function byFinger({ page }: Target): Promise<void> {
     await eventually(() => lineShown(page), (shown) => !shown, () => 'a second finger on the empty board didn’t call the drag off');
     await touch('touchMove', target, { x: bare.x - 40, y: bare.y - 40 });
     await touch('touchEnd');
-    await sleep(250);
+    await settled(page);
     expect((await links(page)) === before && (await layout(page)) === places, 'after a second finger: a link, or a card moved');
     expect((await placeOf(page, B)) !== '' && (await cardMiddle(page, B)).x === target.x, 'the second finger panned the board');
     expect((await page.evaluate<boolean>(MENU_CLOSED)) && !(await chooser(page)), 'after a second finger: a menu');
+
+    // A second finger beside the board calls it off too.
+    const list = centre(await rectOf(page, '.entity-list'));
+    await tap({ x: small.x + small.w / 2, y: small.y + 10 });
+    await touch('touchStart', centre(await rectOf(page, handle(SMALL))));
+    await touch('touchMove', target);
+    await eventually(() => marked(page), (id) => id === idOf(B), (id) => `a finger over B marks ${id}`);
+    await touch('touchStart', target, list);
+    await eventually(() => lineShown(page), (shown) => !shown, () => 'a second finger beside the board didn’t call the drag off');
+    await touch('touchEnd');
+    await settled(page);
+    expect((await links(page)) === before, 'after a second finger beside the board: a link');
 
     await tap({ x: small.x + small.w / 2, y: small.y + 10 });
     await touch('touchStart', centre(await rectOf(page, handle(SMALL))));
@@ -401,7 +483,7 @@ async function byFinger({ page }: Target): Promise<void> {
     await sleep(150);
     expect(await page.evaluate<boolean>(MENU_CLOSED), 'the right press that called a drag off opened a menu');
     await touch('touchEnd');
-    await sleep(250);
+    await settled(page);
     expect((await links(page)) === before, 'a drag called off by the right button made a link');
     // What began first goes on: with a card held by one finger, a second on a handle draws nothing.
     await tap({ x: small.x + small.w / 2, y: small.y + 10 });
@@ -414,7 +496,7 @@ async function byFinger({ page }: Target): Promise<void> {
     expect(!(await lineShown(page)), 'a second finger on a handle began a link drag during a card drag');
     await eventually(() => placeOf(page, B), (now) => now !== b, () => 'the card drag didn’t go on beside a second finger on a handle');
     await touch('touchEnd');
-    await sleep(SAVE_MS);
+    await settled(page);
     expect((await links(page)) === before, 'a second finger on a handle made a link');
     await undo(page);
     await eventually(() => placeOf(page, B), (now) => now === b, () => 'the card drag was not undone');
@@ -444,6 +526,19 @@ async function painted({ page }: Target): Promise<void> {
   await zoomTo(page, 0.34, between);
   await page.waitFor(PAINTED, 'the board is not painted below 35%');
   expect(await lineShown(page), 'the zoom ended the drag');
+  // The source has the focus and is shown over the card beside it: letting go there is on itself.
+  const overlap = await middleOf(page, { x: TWO.at.x + 65, y: TWO.at.y + 17 });
+  await move(page, overlap);
+  expect((await marked(page)) === null, `over the source the marked card is ${await marked(page)}`);
+  await up(page, overlap); // that nothing was written is checked at the end, after a later write
+  // Without the focus and the pointer's element it is the other card that lies on top there, as painted.
+  await page.evaluate('document.activeElement.blur()');
+  await page.mouse('mouseMoved', overlap, { button: 'none' });
+  await page.waitFor(`document.elementFromPoint(${overlap.x}, ${overlap.y}).closest('.board-node')?.getAttribute('aria-label') === '${BESIDE.name}'`, 'the card beside is not painted over the source');
+  await zoomTo(page, 0.4, between);
+  await page.mouse('mouseMoved', source, { button: 'none' });
+  await pull(page, TWO.name, { x: source.x + 60, y: source.y + 60 });
+  await zoomTo(page, 0.34, between);
   expect((await page.evaluate<string>(`[...document.querySelectorAll('.node-link')].map((e) => getComputedStyle(e).display).join()`)).replaceAll('none', '').replaceAll(',', '') === '', 'a painted board shows a link handle');
   const goal = await middleOf(page, ONE.at);
   await move(page, goal);
@@ -466,6 +561,10 @@ async function painted({ page }: Target): Promise<void> {
   await linked(page, TWO.name, ONE.name, 'a drop on a painted card');
   await undo(page);
   await eventually(() => inspected(page), (name) => name !== `${TWO.name} → ${ONE.name}`, () => 'the painted link was not undone');
+  // Letting go on the source wrote nothing: the link after it has landed, and the card has its old connection alone.
+  await page.clickAt(await middleOf(page, TWO.at));
+  await page.waitFor(`document.querySelector('.inspector-pane').textContent.includes('E2E Far link')`, 'the connections of the source are not shown');
+  expect(!(await page.evaluate<string>(`document.querySelector('.inspector-pane').textContent`)).includes(BESIDE.name), 'letting go on the source linked the card under it');
 }
 
 export const boardLinkDragFlows: Flow[] = [
@@ -513,5 +612,8 @@ function seedRows(viewId: string) {
   entities.push(entity(idOf(HUB), newest - 1, HUB, { kind: 'relation', linkOrigin: 'explicit' }));
   const summaries = entities.map((e) => ({ id: e.id, kind: e.kind, title: e.title, firstLine: '', updatedAt: e.updatedAt, deleted: false, inline: false }));
   const placements = [...CARDS, { name: HUB, pos: at(20, 220), size: undefined }].map(({ name, pos, size }) => ({ viewId, entityId: idOf(name), ...pos, width: null, height: null, ...size, styleJson: '{}' }));
+  entities.push(entity(BESIDE.id, newest - 2, BESIDE.name));
+  summaries.push({ id: BESIDE.id, kind: 'note', title: BESIDE.name, firstLine: '', updatedAt: newest - 2, deleted: false, inline: false });
+  placements.push({ viewId, entityId: BESIDE.id, ...BESIDE.pos, width: null, height: null, styleJson: '{}' });
   return { entities, summaries, roles: [] as Array<{ id: string; relationId: string }>, placements };
 }

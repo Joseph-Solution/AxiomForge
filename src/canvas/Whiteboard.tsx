@@ -213,10 +213,13 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     onLink({ ...link, keeps: () => !isGrouped.current });
   };
   const drawLineRef = useRef<DrawLine | null>(null);
+  /** The id of what the page shows at a point: of the element there, or on a painted board itself of the piece painted there. */
+  const pieceOn = (element: Element | null, at: Point | null) =>
+    element?.closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && at && element === viewportRef.current ? pieceAt(drawn, at) : null);
   const openLinkPick = (sourceId: string, handle: Element) => setLinkPick({ sourceId, anchor: handle.getBoundingClientRect(), viewport });
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
     ...{ viewId, toWorld, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
-    ...{ boardRef: viewportRef, drawLineRef, onLink: linkNotes, onLinkPress: openLinkPick, busy: () => box.current !== null || panning() },
+    ...{ boardRef: viewportRef, drawLineRef, onLink: linkNotes, onLinkPress: openLinkPick, pieceOn, busy: () => box.current !== null || panning() },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
@@ -409,7 +412,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     setLinkPick(null);
     // The Menu key on the area: the board's menu, for the middle of the view.
     const at = event.button === -1 ? center() : toWorld(event.clientX, event.clientY);
-    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null);
+    const id = pieceOn(event.target as Element, event.button === -1 ? null : at);
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
