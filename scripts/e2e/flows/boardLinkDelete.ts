@@ -139,6 +139,7 @@ async function deleteAndUndo({ page }: Target): Promise<void> {
   await click(page, D.name, CTRL);
   await grouped(page, [C.name, D.name], 'a group before the delete');
   await byMouse(page, AB);
+  await gone(page, AB);
   expect(await onViewport(page), 'the focus is not on the board with a group');
   await page.press('Delete');
   await undo(page);
