@@ -350,6 +350,7 @@ async function leaving(target: Target): Promise<void> {
   await newCard(page, await bare(page, 0.5, 0.5));
   await page.type(trashed);
   await cardIs(page, trashed, 'typed');
+  await page.waitFor(`!!document.querySelector('[aria-label="Delete ${trashed}"]')`, 'the delete button in the list');
   await page.evaluate(`document.querySelector('[aria-label="Delete ${trashed}"]').click()`);
   await noCard(page, trashed, 'in the Trash');
   await noField(page, 'its note in the Trash');
