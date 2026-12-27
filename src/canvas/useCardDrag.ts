@@ -5,17 +5,19 @@ import { useCallback, useEffect, useRef, type Dispatch, type PointerEvent, type 
 import type { ViewPlacement } from '../core/types';
 import { CANCEL_DRAG } from '../ui/cancelDrag';
 import { useLatest } from '../ui/useLatest';
-import type { BoardNode, Point } from './board';
-import { hold, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
+import type { BoardNode } from './board';
+import { moveChanges, shifted, type Places } from './groupChanges';
+import { holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import type { PlacementChange } from './placementSteps';
-import { togglesGroup } from './selection';
+import { togglesGroup, type Group } from './selection';
 
 interface Drag {
   id: string;
   pointerId: number;
   startX: number;
   startY: number;
-  origin: Point;
+  /** Where each card being dragged was at the press: the group, or the one card. */
+  origins: Places;
   moved: boolean;
   /** Pressed with Shift or Ctrl/⌘: a click, not a drag, then adds or takes out. */
   toggles: boolean;
@@ -25,6 +27,9 @@ interface CardDragProps {
   viewId: string | null;
   zoom: number;
   placements: readonly ViewPlacement[] | undefined;
+  /** The cards and hubs the board has now. */
+  nodesById: ReadonlyMap<string, BoardNode>;
+  members: Group;
   place: (changes: PlacementChange[], text: { label: string; what: string }) => Promise<unknown>;
   setDragged: (dragged: Dragged | null) => void;
   setPending: Dispatch<SetStateAction<Pending>>;
@@ -37,7 +42,7 @@ interface CardDragProps {
   onError: (error: unknown) => void;
 }
 
-export function useCardDrag({ viewId, zoom, placements, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError }: CardDragProps) {
+export function useCardDrag({ viewId, zoom, placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError }: CardDragProps) {
   const drag = useRef<Drag | null>(null);
   const latest = useLatest({ onError });
 
@@ -98,7 +103,7 @@ export function useCardDrag({ viewId, zoom, placements, place, setDragged, setPe
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      origin: { x: node.x, y: node.y },
+      origins: new Map((members.has(node.id) ? [...members] : [node.id]).map((id) => [id, nodesById.get(id)!])),
       moved: false,
       toggles: togglesGroup(event),
     };
@@ -117,24 +122,25 @@ export function useCardDrag({ viewId, zoom, placements, place, setDragged, setPe
     const dy = (event.clientY - d.startY) / zoom;
     if (!d.moved && Math.hypot(dx, dy) * zoom < 4) return;
     d.moved = true;
-    setDragged({ id: d.id, at: { x: d.origin.x + dx, y: d.origin.y + dy } });
+    setDragged({ id: d.id, places: shifted(d.origins, { x: dx, y: dy }) });
   };
-  const onNodeUp = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
+  const onNodeUp = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
-    if (!d.moved) return onClick(node.id, d.toggles);
-    const x = Math.round(d.origin.x + (event.clientX - d.startX) / zoom);
-    const y = Math.round(d.origin.y + (event.clientY - d.startY) / zoom);
+    if (!d.moved) return onClick(d.id, d.toggles);
+    // The shift is rounded, so the cards keep their places to each other.
+    const by = { x: Math.round((event.clientX - d.startX) / zoom), y: Math.round((event.clientY - d.startY) / zoom) };
     // Dragged back where it was: nothing to write, and no undo step that changes nothing.
-    if (node.placed && x === d.origin.x && y === d.origin.y) return;
-    const stored = placements?.find((p) => p.entityId === node.id);
-    // Dragging an automatic hub pins it: from now on it has its own placement.
-    const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
-    // An N-ary hub is on the board whether it has a placement or not: moving one that has none pins it.
-    const write = place([{ entityId: node.id, placement, only: ['at'], adds: node.hideOnRemove }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` });
-    setPending((current) => hold(current, node.id, 'at', { x, y }, write));
+    if (by.x === 0 && by.y === 0) return;
+    const nodes = [...d.origins.keys()].flatMap((id) => nodesById.get(id) ?? []);
+    // One has left the board since the press: the whole move or none of it.
+    if (nodes.length !== d.origins.size) return;
+    const to = shifted(d.origins, by, Math.round);
+    const name = nodes.length > 1 ? `${nodes.length} cards` : `“${nodes[0].label}”`;
+    const write = place(moveChanges(viewId!, nodes, to, placements ?? []), { label: `Moved ${name}`, what: `the move of ${name}` });
+    setPending((current) => holdAll(current, 'at', to, write));
     write.then(
       () => setPending((current) => writeLanded(current, write)),
       (error: unknown) => {

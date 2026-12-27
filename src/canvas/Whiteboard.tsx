@@ -124,13 +124,12 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
   const drawn = useMemo(() => {
     if (!board) return null;
-    const keep = new Set(shown.keys());
-    if (focusedId) keep.add(focusedId);
+    const keep = new Set([dragged?.id, focusedId].filter((id) => id != null));
     return visibleBoard(board, nodesById, { left, top, right, bottom }, keep);
-  }, [board, nodesById, left, top, right, bottom, shown, focusedId]);
+  }, [board, nodesById, left, top, right, bottom, dragged?.id, focusedId]);
 
   // A large board zoomed far out is painted (docs/architecture/canvas.md#zoomed-far-out). Only what is being used is
-  // an element over it: the piece under the pointer, the focused one, the dragged one and the one with the menu. So
+  // an element over it: the piece under the pointer (a drag holds on to it), the focused one and the one with the menu. So
   // a click, a drag, a key or a menu is what it is on the elements.
   const [canPaint, setCanPaint] = useState(true);
   const cannotPaint = useCallback(() => setCanPaint(false), []);
@@ -139,8 +138,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const menuId = menu?.id ?? null;
   const elements = useMemo(() => {
     if (!drawn || !far) return drawn;
-    return onlyPieces(drawn, new Set([...shown.keys(), ...[pointedId, focusedId, menuId].filter((id) => id !== null)]));
-  }, [drawn, far, shown, pointedId, focusedId, menuId]);
+    return onlyPieces(drawn, new Set([dragged?.id, pointedId, focusedId, menuId].filter((id) => id != null)));
+  }, [drawn, far, dragged?.id, pointedId, focusedId, menuId]);
 
   /**
    * Every change to the board is one write and one undo step (docs/architecture/undo.md). A step
@@ -186,7 +185,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp } = useCardDrag({
-    ...{ viewId, zoom: viewport.k, placements: data?.placements, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
+    ...{ viewId, zoom: viewport.k, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
     onClick: (id, toggles) => (toggles ? toggle(id) : onSelect(id)),
   });
 
