@@ -21,7 +21,7 @@ export function FindBar({ editor }: { editor: Editor }) {
       if (!isFindKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.repeat) return;
+      if (event.repeat || document.activeElement?.closest('.pending-pane')) return;
       // Only text selected in the note itself: the selection stays there when the focus goes to the bar.
       const selected = editor.view.hasFocus() ? selectedText(editor.state) : '';
       setOpen(true);

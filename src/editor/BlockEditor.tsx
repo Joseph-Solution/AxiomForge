@@ -8,7 +8,8 @@ import { graphStore, type SaveContentResult } from '../store';
 import { MoveBlocksError } from '../store/interface';
 import type { BlockMove, MovedBlocks } from '../ui/blockMoveSteps';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import type { Transaction } from '@tiptap/pm/state';
+import { TextSelection, type Transaction } from '@tiptap/pm/state';
+import type { PendingDraft } from '../workspace/pendingDraft';
 import { BlockHandle } from './BlockHandle';
 import type { MoveTargets } from './BlockMenu';
 import { MOVE_BLOCK_EVENT, takeBlocksOut, type MoveBlockRequest } from './blockMove';
@@ -44,6 +45,7 @@ interface BlockEditorProps {
   recreateAs: () => { title?: string };
   placeholder?: string;
   autofocus?: boolean;
+  draft?: PendingDraft | null;
   /** Smaller editor without the block handle (used in the Inspector). */
   compact?: boolean;
   onSaved?: (result: SaveContentResult) => void;
@@ -69,6 +71,7 @@ export const BlockEditor = memo(function BlockEditor({
   recreateAs,
   placeholder = "Start writing, or type '/' for commands and '[[' to link…",
   autofocus = false,
+  draft = null,
   compact = false,
   onSaved,
   onError,
@@ -122,8 +125,8 @@ export const BlockEditor = memo(function BlockEditor({
   // pane mounts from an empty state). Child effects run first, so by now <EditorContent> has
   // attached the view; focus synchronously (no rAF: it is throttled in background windows).
   useEffect(() => {
-    if (editor && autofocus && !editor.isDestroyed) editor.commands.focus('end');
-  }, [editor, autofocus]);
+    if (editor && autofocus && !draft && !editor.isDestroyed) editor.commands.focus('end');
+  }, [editor, autofocus, draft]);
 
   // After the autofocus above, so the revealed block keeps the cursor. By now <EditorContent> has
   // attached the view (child effects run first), so the block can be scrolled to.
@@ -352,6 +355,23 @@ export const BlockEditor = memo(function BlockEditor({
       void scheduler.flush().catch(() => {});
     };
   }, [editor, entityId, loadedContent, callbacks]);
+
+  // Runs after the scheduler effect above so handed-over text schedules a save immediately.
+  useEffect(() => {
+    if (!editor || !draft || editor.isDestroyed) return;
+    return draft.attach({
+      insertPlainText: (lines, anchorPos, headPos, focus) => {
+        if (editor.isDestroyed) return;
+        if (lines.length > 0) {
+          const nodes = lines.map((line) => editor.schema.nodes.paragraph.create(null, line ? editor.schema.text(line) : null));
+          const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nodes);
+          tr.setSelection(TextSelection.create(tr.doc, anchorPos, headPos));
+          editor.view.dispatch(tr);
+        }
+        if (focus) editor.view.focus();
+      },
+    });
+  }, [editor, draft]);
 
   return (
     <div className={compact ? 'editor-shell compact' : 'editor-shell'} ref={shellRef}>

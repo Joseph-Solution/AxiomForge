@@ -12,6 +12,7 @@ import { boardRemoveFlows } from './flows/boardRemove';
 import { boardNewNoteFlows } from './flows/boardNewNote';
 import { boardResizeFlows } from './flows/boardResize';
 import { boardSelectFlows } from './flows/boardSelect';
+import { createTypingFlows } from './flows/createTyping';
 import { dragCancelFlows } from './flows/dragCancel';
 import { farBoardFlows } from './flows/farBoard';
 import type { Flow } from './flows/helpers';
@@ -45,6 +46,7 @@ export const flows: Flow[] = [
   ...boardRemoveFlows,
   ...boardResizeFlows,
   ...boardNewNoteFlows,
+  ...createTypingFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,

@@ -34,13 +34,15 @@
   margin: 0; /* always there, so a screen reader hears the count arrive */
 }
 
-.editor-pane {
+.editor-pane,
+.pending-pane {
   /* Left padding leaves room for the block handle gutter (44px, 64px with a fold arrow). */
   padding: 32px clamp(68px, 6vw, 76px);
   background: var(--surface);
 }
 
-.editor-pane > * {
+.editor-pane > *,
+.pending-pane > * {
   max-width: 760px;
   margin-left: auto;
   margin-right: auto;
@@ -66,7 +68,8 @@
     border-left: 0;
     border-top: 1px solid var(--border);
   }
-  .editor-pane {
+  .editor-pane,
+  .pending-pane {
     min-height: 50vh;
     padding: 20px 16px 20px 68px; /* keep the block-handle gutter */
     overflow: clip; /* the page scrolls, not the pane: the find bar sticks to its top */
@@ -692,6 +695,38 @@
   opacity: 0.6;
 }
 
+.pending-pane {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+}
+
+.pending-pane .title-space {
+  color: var(--text-muted);
+  opacity: 0.6;
+  user-select: none;
+}
+
+.pending-body {
+  display: block;
+  width: 100%;
+  min-height: 50vh;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.pending-body::placeholder {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
 .block-editor .tiptap {
   min-height: 50vh;
   outline: none;
@@ -1036,7 +1071,8 @@
   .block-handle {
     display: none;
   }
-  .editor-pane {
+  .editor-pane,
+  .pending-pane {
     padding-left: 16px;
   }
 }
@@ -1745,7 +1781,16 @@ button:disabled {
   background: var(--surface);
 }
 
-.center-pane > .pane {
+.center-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.center-pane > .pane,
+.center-body > .pane {
   flex: 1;
   min-height: 0;
 }

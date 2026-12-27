@@ -10,6 +10,7 @@ import { UserNotice } from '../ui/notice';
 import type { SwitchIntent } from '../ui/switchIntent';
 import { isRefusal, type RecordUndo, type UndoHistory } from '../ui/undoHistory';
 import type { CenterView } from '../ui/viewState';
+import type { NewEntityKind, PendingDraft } from '../workspace/pendingDraft';
 import { folderRefusal } from './useFolderActions';
 import type { Toast } from './useNotifications';
 
@@ -35,6 +36,7 @@ interface EntityActionsOptions {
   setShowTrash: (show: boolean) => void;
   setCenterView: (view: CenterView) => void;
   setFolderOpen: (id: string, open: boolean) => void;
+  startDraft: (kind: NewEntityKind) => PendingDraft;
   refresh: () => Promise<void>;
   reportError: (error: unknown) => void;
   showToast: (request: Omit<Toast, 'timer'>, seconds?: number) => void;
@@ -54,6 +56,7 @@ export function useEntityActions(options: EntityActionsOptions) {
     setShowTrash,
     setCenterView,
     setFolderOpen,
+    startDraft,
     refresh,
     reportError,
     showToast,
@@ -65,7 +68,11 @@ export function useEntityActions(options: EntityActionsOptions) {
     async (kind: 'note' | 'relation', folderId: string | null = null, card?: NewCard) => {
       // The new one is opened, or with a card selected, unless another is asked for meanwhile.
       const stillAsked = card ? intent.select(card.id) : intent.ask('');
-      if (!(await pendingSaved())) return false;
+      const draft = card ? null : startDraft(kind);
+      if (!(await pendingSaved())) {
+        draft?.failed();
+        return false;
+      }
       let entity: Entity;
       try {
         // Filled in once the write says the id: an undo waits for the write, so it has it by then.
@@ -74,15 +81,18 @@ export function useEntityActions(options: EntityActionsOptions) {
           const made = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote(card ? { id: card.id, placement: card.placement } : { folderId }));
           ids.push(made.id);
           await card?.made();
+          await draft?.land(made.id, !stillAsked());
           return made;
         })();
         history.record(activatedStep(graphStore, ids, { label: `New ${kind}`, what: `the new ${kind}` }), done);
         entity = await done;
       } catch (e) {
         reportError(folderId ? folderRefusal(e, 'That folder') : e);
+        draft?.failed();
         return false;
       }
       // The note is made, whatever the reads after it do.
+      let opened = false;
       try {
         if (folderId) setFolderOpen(folderId, true);
         setSearch(clearedFor);
@@ -94,14 +104,16 @@ export function useEntityActions(options: EntityActionsOptions) {
             setJustCreatedId(entity.id);
           }
           setSelectedEntity(fresh);
+          opened = !!fresh;
         }
       } catch (e) {
         reportError(e);
       }
+      if (draft && !opened) await draft.abandon();
       await refresh().catch(reportError);
       return true;
     },
-    [history, intent, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],
+    [history, intent, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash, startDraft],
   );
 
   const remove = useCallback(
