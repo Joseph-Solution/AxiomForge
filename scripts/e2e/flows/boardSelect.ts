@@ -615,15 +615,18 @@ async function keys({ page }: Target): Promise<void> {
   await page.click(tool('Select'));
   await page.click(EDITOR);
   await page.type('typed before a box');
-  await box(page, ...AB);
-  await grouped(page, [A, B], 'a box while a field has the focus');
+  const pressed = await drawBox(page, ...AB);
+  // Looked at before the release: a group hides the Inspector, which would take the focus off by itself.
   expect(!(await page.evaluate<boolean>(`!!document.activeElement.closest('input, [contenteditable="true"]')`)), 'the field keeps the focus');
+  await page.type('zz');
+  await release(page, pressed);
+  await grouped(page, [A, B], 'a box while a field has the focus');
   await sleep(SAVE_MS);
   await reload(page);
   await showWhiteboard(page);
   expect((await onTool(page)) === 'Move view', 'the switch was saved: a restart shows it on Select');
   await select(page, HUB, HUB_ID);
-  await eventually(() => page.evaluate<string>(`document.querySelector('${EDITOR}')?.textContent ?? ''`), (t) => t.includes('typed before a box'), (t) => `what was typed is stored as "${t}"`);
+  await eventually(() => page.evaluate<string>(`document.querySelector('${EDITOR}')?.textContent ?? ''`), (t) => t.includes('typed before a box') && !t.includes('zz'), (t) => `what was typed is stored as "${t}"`);
 
   // Kept while the app is open, after a switch of the view too.
   await page.click(tool('Select'));
