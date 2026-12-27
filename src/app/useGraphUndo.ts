@@ -8,7 +8,7 @@ import { graphStore } from '../store';
 import { blockMoveStep, type BlockMove, type MovedBlocks } from '../ui/blockMoveSteps';
 import { UserNotice } from '../ui/notice';
 import { TaskQueue } from '../ui/taskQueue';
-import { UndoHistory, type RecordUndo, type UndoStep } from '../ui/undoHistory';
+import { UndoHistory, type Asked, type RecordUndo, type UndoStep } from '../ui/undoHistory';
 import { graphUndoKey, undoCommand } from '../ui/undoKeys';
 import type { Toast } from './useNotifications';
 
@@ -27,6 +27,21 @@ const pick = ({ key, code, ctrlKey, metaKey, altKey, shiftKey, isComposing }: Ke
 const markNewest = (step: UndoStep) => {
   for (const editor of openEditors()) if (step.inNotes?.includes(editor.entityId)) editor.mark(step);
 };
+
+/** Whether a key in this note may mean `step`. A swap or removal names no note until it is written. */
+const mayChange = (step: UndoStep | undefined, { entityId }: OpenEditor) => !!step?.inNotes && (!step.inNotes.length || step.inNotes.includes(entityId));
+
+/** A Ctrl+Z or Ctrl+Shift+Z pressed in a note: returns what to do when its turn comes, the graph's undo, the editor's own, or nothing. */
+export function noteKey(history: UndoHistory, editor: OpenEditor, command: 'undo' | 'redo', graph: (asked: Asked) => Promise<void>): () => Promise<void> {
+  const asked = history.ask(command);
+  if (!mayChange(asked.step, editor)) asked.leave(); // the key takes no step of the graph's
+  return async () => {
+    // Asked for a change in this note that was never written: dropped, not turned on the typing.
+    const lost = mayChange(asked.step, editor) && !(await asked.written());
+    if (lost || editor.isNext(asked.step ?? null, command)) await graph(asked);
+    else if (asked.leave()) editor.run(command);
+  };
+}
 
 interface GraphUndoOptions {
   pendingSaved: () => Promise<boolean>;
@@ -73,10 +88,9 @@ export function useGraphUndo(options: GraphUndoOptions) {
 
   /** Ctrl+Z / Ctrl+Shift+Z outside the editor and text fields, or the toast's Undo / Redo. */
   const step = useCallback(
-    async (direction: 'undo' | 'redo') => {
-      // A pending save of a note this deletes would bring it back: save first, or stay put.
-      if (!(await pendingSaved())) return;
-      const outcome = await history[direction]();
+    async (direction: 'undo' | 'redo', asked: Asked) => {
+      // A pending save of a note this deletes would bring it back: save first, or drop the key.
+      const outcome = await asked.run(pendingSaved);
       if (outcome.kind === 'empty') return;
       if (outcome.kind === 'failed') return reportError(outcome.error);
       if (outcome.kind === 'refused') {
@@ -90,23 +104,19 @@ export function useGraphUndo(options: GraphUndoOptions) {
       if (id && step.ids.includes(id) && (await graphStore.getEntity(id))?.deletedAt != null && selectedIdRef.current === id) clearSelected();
       await refresh().catch(reportError);
     },
-    [clearSelected, history, pendingSaved, refresh, reportError, selectedIdRef, showToast],
+    [clearSelected, pendingSaved, refresh, reportError, selectedIdRef, showToast],
   );
 
-  /** step, after any move or undo of one still running. */
+  /** step, after any move or undo of one still running. `only`: the step a toast's button offers. */
   const stepInOrder = useCallback(
-    (direction: 'undo' | 'redo') => {
-      const next = direction === 'undo' ? history.nextUndo() : history.nextRedo();
-      void (next?.inNotes || inOrder.busy ? inOrder.run(() => step(direction)) : step(direction));
+    (direction: 'undo' | 'redo', only?: UndoStep) => {
+      const asked = history.ask(direction, only);
+      void (asked.step?.inNotes || inOrder.busy ? inOrder.run(() => step(direction, asked)) : step(direction, asked));
     },
     [history, inOrder, step],
   );
 
   useEffect(() => {
-    const inNote = async (editor: OpenEditor, command: 'undo' | 'redo') => {
-      if (editor.isNext(command === 'undo' ? history.nextUndo() : history.nextRedo(), command)) await step(command);
-      else editor.run(command);
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       const element = event.target instanceof HTMLElement ? event.target : null;
       const editor = event.isComposing ? null : editorOfKey(element);
@@ -117,7 +127,7 @@ export function useGraphUndo(options: GraphUndoOptions) {
         if (!inOrder.busy && !editor.heldFocus && !editor.isNext(next, noteCommand)) return;
         event.preventDefault();
         event.stopPropagation();
-        void inOrder.run(() => inNote(editor, noteCommand));
+        void inOrder.run(noteKey(history, editor, noteCommand, (asked) => step(noteCommand, asked)));
         return;
       }
       const target = element && {

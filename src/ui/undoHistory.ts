@@ -43,6 +43,25 @@ interface Entry {
   done: Promise<boolean>;
 }
 
+/** An undo or redo as it was asked for: of the step that was next then, and of no other. */
+interface Request {
+  direction: 'undo' | 'redo';
+  entry: Entry | undefined;
+  generation: number;
+  stops: number;
+}
+
+export interface Asked {
+  /** The step asked for, if there is one. */
+  step: UndoStep | undefined;
+  /** Undoes or redoes that step, if it is still next. `ready` is what must succeed first. */
+  run(ready?: () => Promise<boolean>): Promise<UndoOutcome>;
+  /** Whether that step's own change was written. */
+  written(): Promise<boolean>;
+  /** Not this history's after all (a note's own key): false if it is dropped, as one asked before it didn't go through. */
+  leave(): boolean;
+}
+
 export interface UndoHistoryOptions {
   /** The most steps kept; the oldest go first. */
   limit?: number;
@@ -61,6 +80,10 @@ export class UndoHistory {
   private generation = 0;
   /** Undo and redo run one at a time, in the order asked (a held Ctrl+Z). */
   private queue: Promise<unknown> = Promise.resolve();
+  /** What was asked and hasn't run yet. */
+  private readonly asked: Request[] = [];
+  /** Counts the undos and redos that didn't go through. */
+  private stops = 0;
   private readonly limit: number;
   private readonly onChange: () => void;
 
@@ -86,11 +109,51 @@ export class UndoHistory {
   }
 
   undo(): Promise<UndoOutcome> {
-    return this.enqueue(() => this.apply('undo'));
+    return this.ask('undo').run();
   }
 
   redo(): Promise<UndoOutcome> {
-    return this.enqueue(() => this.apply('redo'));
+    return this.ask('redo').run();
+  }
+
+  /**
+   * Call as the key is pressed, before anything is awaited: it is bound to the step next then, counting
+   * what was asked already. A step recorded after it, or an earlier one that didn't go through, drops it.
+   * `only`: nothing, unless that step is next (a toast's button).
+   */
+  ask(direction: 'undo' | 'redo', only?: UndoStep): Asked {
+    const next = this.planned(direction);
+    const entry = only && next?.step !== only ? undefined : next;
+    const request: Request = { direction, entry, generation: this.generation, stops: this.stops };
+    this.asked.push(request);
+    const forget = () => {
+      const i = this.asked.indexOf(request);
+      if (i !== -1) this.asked.splice(i, 1);
+    };
+    return {
+      step: entry?.step,
+      run: (ready) => this.enqueue(() => this.apply(request, ready).finally(forget)),
+      written: () => entry?.done ?? Promise.resolve(true),
+      leave: () => {
+        forget();
+        return request.stops === this.stops;
+      },
+    };
+  }
+
+  private live(request: Request): boolean {
+    return request.generation === this.generation && request.stops === this.stops;
+  }
+
+  /** The entry next in `direction` once everything asked and not yet run has gone through. */
+  private planned(direction: 'undo' | 'redo'): Entry | undefined {
+    const stacks = { undo: [...this.undoable], redo: [...this.redoable] };
+    for (const request of this.asked) {
+      const { entry } = request;
+      if (!this.live(request) || !entry || !remove(stacks[request.direction], entry)) continue;
+      if (request.direction === 'redo' || entry.step.redo) stacks[request.direction === 'undo' ? 'redo' : 'undo'].push(entry);
+    }
+    return stacks[direction].at(-1);
   }
 
   /** The step Ctrl+Z would undo now (the toast offers Undo only for it). */
@@ -126,33 +189,33 @@ export class UndoHistory {
     return next;
   }
 
-  private async apply(direction: 'undo' | 'redo'): Promise<UndoOutcome> {
-    for (;;) {
-      const entry = (direction === 'undo' ? this.undoable : this.redoable).at(-1);
-      if (!entry) return { kind: 'empty' };
-      if (!(await entry.done)) {
-        remove(this.undoable, entry); // its own write failed: there is nothing to undo
-        continue;
-      }
-      const stack = direction === 'undo' ? this.undoable : this.redoable;
-      if (stack.at(-1) !== entry) continue; // a step was recorded or forgotten while it waited
-      const generation = this.generation;
-      try {
-        await (direction === 'undo' ? entry.step.undo() : entry.step.redo!());
-      } catch (error) {
-        if (!isRefusal(error)) return { kind: 'failed', step: entry.step, error };
-        remove(this.undoable, entry);
-        remove(this.redoable, entry);
-        this.onChange();
-        return { kind: 'refused', step: entry.step, error };
-      }
-      remove(direction === 'undo' ? this.undoable : this.redoable, entry);
-      if (direction === 'redo') this.undoable.push(entry);
-      // A step recorded meanwhile cleared what could be redone; this undo goes with it.
-      else if (entry.step.redo && generation === this.generation) this.redoable.push(entry);
-      this.onChange();
-      return { kind: 'done', step: entry.step };
+  private async apply(request: Request, ready?: () => Promise<boolean>): Promise<UndoOutcome> {
+    const { direction, entry } = request;
+    if (!entry || !this.live(request)) return { kind: 'empty' };
+    const written = (!ready || (await ready())) && (await entry.done);
+    if (!this.live(request)) return { kind: 'empty' };
+    // What it waited for failed, or its step is no longer next: no other is taken in its place.
+    if (!written || (direction === 'undo' ? this.undoable : this.redoable).at(-1) !== entry) {
+      this.stops++;
+      return { kind: 'empty' };
     }
+    const generation = this.generation;
+    try {
+      await (direction === 'undo' ? entry.step.undo() : entry.step.redo!());
+    } catch (error) {
+      this.stops++;
+      if (!isRefusal(error)) return { kind: 'failed', step: entry.step, error };
+      remove(this.undoable, entry);
+      remove(this.redoable, entry);
+      this.onChange();
+      return { kind: 'refused', step: entry.step, error };
+    }
+    remove(direction === 'undo' ? this.undoable : this.redoable, entry);
+    if (direction === 'redo') this.undoable.push(entry);
+    // A step recorded meanwhile cleared what could be redone; this undo goes with it.
+    else if (entry.step.redo && generation === this.generation) this.redoable.push(entry);
+    this.onChange();
+    return { kind: 'done', step: entry.step };
   }
 }
 
