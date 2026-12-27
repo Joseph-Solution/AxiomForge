@@ -5,7 +5,7 @@ import { VIEW_ID, boardRows } from '../boardRows';
 import { CTRL, SHIFT, sleep, type Page } from '../cdp';
 import { ONE, PAINTED, TWO, bring, middleOf, onLargeBoard, paintedAt } from './farBoard';
 import { WAYS } from './dragCancel';
-import { BOTH, MENU_CLOSED, clickUndo, eventually, expect, holdOf, holdRead, reload, rightClickAt, rowCenter, SAVE_MS, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
+import { BOTH, FOLDER_ROW, MENU_CLOSED, clickUndo, eventually, expect, holdOf, holdRead, reload, rightClickAt, rowCenter, SAVE_MS, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
 import type { Target } from '../targets';
 
 /** Far from what other flows put on the board. */
@@ -575,6 +575,33 @@ async function whileDrawn({ page }: Target): Promise<void> {
   await sleep(SAVE_MS);
   await page.press('z', CTRL);
   await page.waitFor(`!!document.querySelector('${node(B)}')`, 'the card back');
+
+  // A change of the size of the board's area, as by a toolbar that gets a row, calls the box off.
+  await box(page, ...AB);
+  const resized = await drawBox(page, ...ALL);
+  await outlines(page, [A, B, C], 'before the board changes its size');
+  await page.evaluate(`document.querySelector('.canvas-toolbar').style.paddingBottom = '40px'`);
+  await eventually(() => boxOf(page), (b) => b === null, () => 'the box is left after the board changed its size');
+  await outlines(page, [A, B], 'a box called off by a resize');
+  await release(page, resized);
+  await grouped(page, [A, B], 'the release after a resize');
+  await page.evaluate(`document.querySelector('.canvas-toolbar').style.paddingBottom = ''`);
+}
+
+/** A press on the empty board that ends a folder's rename leaves the focus on the board, not on the folder's row. */
+async function afterRename({ page }: Target): Promise<void> {
+  await page.click('.create-row button', '+ Folder');
+  await page.waitFor(`document.activeElement?.classList.contains('folder-name-input')`, 'the new folder’s name, to type');
+  await page.press('a', CTRL);
+  await page.type('F96 Folder');
+  await page.clickAt(await bareAt(page, await spot(page, TOP_LEFT)));
+  await page.waitFor(`!!${FOLDER_ROW('F96 Folder')} && !document.querySelector('.folder-name-input')`, 'the folder named');
+  await page.press('a', CTRL);
+  await eventually(() => seen(page), (s) => s.pressed === [A, B, C].join(', '), (s) => `Ctrl+A after the rename: ${JSON.stringify(s)}`);
+  const ring = await page.evaluate<string>(`getComputedStyle(document.querySelector('.canvas-viewport')).outlineStyle`);
+  expect(ring === 'none', `the board shows a focus ring: ${ring}`);
+  await page.evaluate(`document.querySelector('[aria-label="Delete folder F96 Folder"]').click()`);
+  await page.waitFor(`!${FOLDER_ROW('F96 Folder')}`, 'the folder deleted');
 }
 
 async function keys({ page }: Target): Promise<void> {
@@ -741,6 +768,7 @@ export const boardSelectFlows: Flow[] = [
         await boxes(target);
         await calledOff(target);
         await whileDrawn(target);
+        await afterRename(target);
         await keys(target);
         await narrow(target);
         await showWhiteboard(page);

@@ -117,7 +117,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
   const selectedCard = selected && nodesById.has(selected.id) ? selected.id : null;
   const [tool, setTool] = useBoardTool();
-  const boxing = useBoxSelect({ tool, nodes: board?.nodes, members, selected: selectedCard, choose, onClick: endGroup, rightSpentRef: rightSpent, outlined, selectedId: selected?.id, focusId, viewport, toWorld, panHandlers, panning });
+  const boxing = useBoxSelect({ tool, nodes: board?.nodes, members, selected: selectedCard, choose, onClick: endGroup, rightSpentRef: rightSpent, outlined, selectedId: selected?.id, focusId, viewport, size, toWorld, panHandlers, panning });
   const { box, cancel: cancelBox } = boxing;
 
   // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
@@ -445,6 +445,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
       <div
         ref={viewportRef}
+        tabIndex={-1} // by a press: the focus is then on the board, not on nothing
         className={`canvas-viewport${tool === 'select' ? ' selecting' : ''}`}
         {...boxing.handlers}
         onPointerMoveCapture={onPointerMoved}
