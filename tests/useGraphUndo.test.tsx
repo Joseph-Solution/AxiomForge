@@ -11,6 +11,7 @@ import { NoteTimeline } from '../src/editor/noteTimeline';
 import { registerEditor, type OpenEditor } from '../src/editor/openEditors';
 import type { useGraphUndo as UseGraphUndo } from '../src/app/useGraphUndo';
 import { StateChangedError } from '../src/store/interface';
+import { CANCEL_DRAG } from '../src/ui/cancelDrag';
 import type { UndoStep } from '../src/ui/undoHistory';
 
 type Command = 'undo' | 'redo';
@@ -188,6 +189,46 @@ describe('a key or a toast button, outside a note', () => {
     await app.save();
     expect(log).toEqual(['undo c', 'undo b', 'undo a']);
     expect(app.said).toEqual(['Undone: c', 'Undone: b', 'Undone: a']);
+  });
+
+  test('a key that calls a drag off undoes and redoes nothing, also as it repeats; the next press works', async () => {
+    const { log, step } = world();
+    const app = mount();
+    app.history.record(step('a'));
+    let held = true;
+    const holder = (event: Event) => {
+      if (held) event.preventDefault();
+      held = false;
+    };
+    const window = globals.window as EventTarget;
+    window.addEventListener(CANCEL_DRAG, holder);
+    const field = new Element();
+    field.tagName = 'INPUT';
+    press('undo');
+    press('undo', { repeat: true }); // the drag is over, the key still held
+    expect(press('undo', { repeat: true, target: field }).defaultPrevented).toBe(true); // nor the field's own undo
+    await settle();
+    expect(log).toEqual([]);
+    expect(press('undo', { target: field }).defaultPrevented).toBe(false); // pressed anew: the field's
+    press('undo');
+    await settle();
+    expect(log).toEqual(['undo a']);
+    window.removeEventListener(CANCEL_DRAG, holder);
+  });
+
+  test('an undo asked for before a drag and waiting for a save runs, also when a key then calls the drag off', async () => {
+    const { log, step } = world();
+    const app = mount({ slow: true });
+    app.history.record(step('a'));
+    app.history.record(step('b'));
+    press('undo');
+    const holder = (event: Event) => event.preventDefault();
+    const window = globals.window as EventTarget;
+    window.addEventListener(CANCEL_DRAG, holder);
+    press('undo');
+    window.removeEventListener(CANCEL_DRAG, holder);
+    await app.save();
+    expect(log).toEqual(['undo b']);
   });
 
   test('a toast button clicked twice takes its own step only', async () => {
