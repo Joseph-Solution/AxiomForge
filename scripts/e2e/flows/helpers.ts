@@ -524,6 +524,50 @@ export async function holdWrites(page: Page, platform: Platform): Promise<(refus
   };
 }
 
+/**
+ * Holds back the next read of one entity, as a slow disk does, until the returned function lets it go; with
+ * `fail`, the read then fails. Ask for it with nothing else left to read, and wait for `window.e2eReadHeld`
+ * before doing what is to overtake it.
+ */
+export async function holdRead(page: Page, platform: Platform): Promise<(fail?: boolean) => Promise<void>> {
+  if (platform === 'desktop') {
+    await page.evaluate(`(() => {
+      const send = window.fetch;
+      let go;
+      const gate = new Promise((resolve) => (go = resolve));
+      window.e2eReadHeld = false;
+      window.e2eReadGo = go;
+      window.fetch = async (url, init) => {
+        const request = String(url).endsWith('/store_call') ? JSON.parse(JSON.parse(init.body).request) : null;
+        if (request?.op !== 'getEntities' || request.ids.length !== 1) return send(url, init);
+        window.fetch = send;
+        window.e2eReadHeld = true;
+        // An operation the store doesn't know: the read is refused.
+        return send(url, (await gate) ? { ...init, body: init.body.replace('getEntities', 'refused') } : init);
+      };
+    })()`);
+  } else {
+    // Every read is one transaction over all the tables, done by now: only the app's news of it is held.
+    await page.evaluate(`(() => {
+      const { get } = IDBObjectStore.prototype;
+      window.e2eReadHeld = false;
+      IDBObjectStore.prototype.get = function (...args) {
+        if (this.name === 'entities') {
+          IDBObjectStore.prototype.get = get;
+          const tx = this.transaction;
+          const done = tx.oncomplete;
+          tx.oncomplete = (event) => {
+            window.e2eReadGo = (fail) => (fail ? tx.onabort(new Event('abort')) : done.call(tx, event));
+            window.e2eReadHeld = true;
+          };
+        }
+        return get.apply(this, args);
+      };
+    })()`);
+  }
+  return async (fail = false) => void (await page.evaluate(`window.e2eReadGo(${fail})`));
+}
+
 export const RENDER_FAILED = 'E2E: the list could not be drawn';
 
 /** A bug in the app, as React sees one: the list throws the next time it is drawn (visibleRows' numbers), which takes the whole app down to the error screen. */
