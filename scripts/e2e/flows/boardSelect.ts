@@ -61,6 +61,8 @@ export async function click(page: Page, name: string, modifiers = 0): Promise<vo
   expect(hit === name, `a click for ${name} would land on ${hit ?? 'something else'}`);
   await page.clickAt(spot, { modifiers });
 }
+/** The card's ×, which takes off that card alone, in a group or not. */
+const takeOff = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(`${node(name)} .node-remove`)}).click()`);
 export const focus = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(node(name))}).focus()`);
 export const placeOf = (page: Page, name: string) => page.evaluate<string>(`(({ style }) => style.left + ' ' + style.top)(document.querySelector(${JSON.stringify(node(name))}))`);
 /** A spot of the board with nothing on it, below the cards brought to the middle. */
@@ -116,7 +118,8 @@ export async function withOwnCards({ page, platform }: Target, check: () => Prom
     await page.click('.zoom-level');
     await sleep(SAVE_MS);
     await showEditor(page);
-    await writeRows(page, rows, true);
+    // A hub that a flow has pinned has a placement by now: left behind, it would be placed for the next flow.
+    await writeRows(page, { ...rows, placements: rows.entities.map(({ id }) => ({ viewId, entityId: id })) }, true);
     await reload(page);
   }
 }
@@ -252,9 +255,8 @@ async function onItsOwnCards({ page, platform }: Target): Promise<void> {
   // A card removed drops out of the group, and Undo brings it back into it.
   await makeGroup(page);
   await click(page, C, CTRL);
-  await focus(page, C);
-  await page.press('Delete');
-  await grouped(page, [A, B], 'Delete on a card of the group');
+  await takeOff(page, C);
+  await grouped(page, [A, B], '× on a card of the group');
   await clickUndo(page);
   await grouped(page, [A, B, C], 'Undo');
   await page.press('Escape');
@@ -262,8 +264,7 @@ async function onItsOwnCards({ page, platform }: Target): Promise<void> {
   await makeGroup(page);
   const wasAt = await placeOf(page, A);
   const takeOffA = async () => {
-    await focus(page, A);
-    await page.press('Delete');
+    await takeOff(page, A);
     await plain(page, A, 'the selected card of a group of two taken off', '');
   };
   await takeOffA();

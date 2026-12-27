@@ -6,7 +6,7 @@ import { history, redo, undo } from '@tiptap/pm/history';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { EditorState, NodeSelection, TextSelection, type Selection, type Transaction } from '@tiptap/pm/state';
 import type { Board, BoardEdge, BoardLoop, BoardNode } from '../src/canvas/board';
-import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu } from '../src/canvas/boardMenu';
+import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu } from '../src/canvas/boardMenu';
 import type { Entity, EntitySummary, Folder } from '../src/core/types';
 import { inLongerSelection, linkMenu, removeChip } from '../src/editor/chipMenu';
 import { createEditorExtensions } from '../src/editor/extensions';
@@ -149,6 +149,10 @@ describe('the menus of the whiteboard', () => {
     expect(labels(lineMenu(true)).at(-1)).toBe('Show as a hub card');
     expect(spaceMenu(true).map(({ label, disabled }) => [label, !!disabled])).toEqual([['Add the selected note here', false], ['Fit', false], ['Zoom to 100%', false]]);
     expect(spaceMenu(false)[0].disabled).toBe(true);
+  });
+
+  test('a card of the group: all of it off the board, or no group, and nothing for one card', () => {
+    expect(groupMenu(5).map(({ label, hint }) => [label, hint])).toEqual([['Remove 5 from the board', 'Del'], ['Clear selection', undefined]]);
   });
 
   test('what it is for is read again by id; a line that became a hub is the same relation; gone is nothing', () => {

@@ -5,6 +5,7 @@ import type { MenuItem } from '../ui/menu';
 import type { Board, BoardEdge, BoardLoop, BoardNode } from './board';
 
 export type NodeAction = 'open' | 'inspect' | 'show-hidden' | 'remove' | 'delete';
+export type GroupAction = 'remove' | 'clear';
 export type LineAction = 'inspect' | 'open' | 'expand';
 export type SpaceAction = 'add' | 'fit' | 'reset-zoom';
 
@@ -18,6 +19,14 @@ export function nodeMenu({ entity, hidden, placed, hideOnRemove }: Pick<BoardNod
   if (placed || hideOnRemove) items.push({ action: 'remove', label: hideOnRemove ? 'Hide on the board' : 'Remove from the board', hint: 'Del', separated: true });
   items.push({ action: 'delete', label: entity.kind === 'relation' ? 'Delete the relation' : 'Delete the note', danger: true, separated: true });
   return items;
+}
+
+/** A card or hub of the group of `count` (canvas.md#selecting-several): for all of them, and nothing for one. */
+export function groupMenu(count: number): Array<MenuItem<GroupAction>> {
+  return [
+    { action: 'remove', label: `Remove ${count} from the board`, hint: 'Del' },
+    { action: 'clear', label: 'Clear selection' },
+  ];
 }
 
 /** A line's or a loop's label: the relation it stands for. `expandable`: it can be a hub card instead. */
