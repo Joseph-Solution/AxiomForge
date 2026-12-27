@@ -73,6 +73,14 @@ async function reloaded(page: Page): Promise<void> {
   await showWhiteboard(page);
   await page.waitFor(`!!document.querySelector('${node(A)}')`, 'the cards after a reload');
 }
+/** Runs `check` with writes held back, and lets them go if it fails: the clean-up can't finish while they are held. */
+async function whileHeld(page: Page, platform: Target['platform'], check: (letGo: (refuse?: boolean) => Promise<void>) => Promise<void>): Promise<void> {
+  await sleep(SAVE_MS); // nothing else is left to write: the next write is the one held
+  await check(await holdWrites(page, platform)).catch(async (error: unknown) => {
+    await page.evaluate('window.e2eLetGo?.(false)');
+    throw error;
+  });
+}
 const inEditor = (page: Page) => page.evaluate<boolean>(`!document.querySelector('.canvas-viewport')`);
 /** The menu of a card, asked for with the mouse; what it offers. */
 async function menuOf(page: Page, name: string): Promise<string> {
@@ -199,8 +207,9 @@ async function calledOff({ page }: Target): Promise<void> {
     const to = await takeHandle(page, C, { x: 30, y: 25 });
     await eventually(() => boxOf(page, C), (now) => now.w > start.w, () => `before ${how}: the card did not grow`);
     await way(page, to, handle(C));
-    await isBox(page, C, start, how);
+    // Moving on with the button down does nothing. (The browser tells of a lost capture only with a move.)
     await page.mouse('mouseMoved', { x: to.x + 20, y: to.y }, { buttons: how === 'a release that never came' ? 0 : 1 });
+    await isBox(page, C, start, how);
     await release(page, to);
     await sleep(150);
     await isBox(page, C, start, `the release after ${how}`);
@@ -219,10 +228,10 @@ async function saving({ page, platform }: Target): Promise<void> {
   // A write that fails puts the size back, shows the error and leaves no step.
   const first = await boxOf(page, C);
   const grown = await resize(page, C, { x: 30, y: 20 }, 'the resize before the one that fails');
-  await sleep(SAVE_MS); // nothing else is left to write
-  let letGo = await holdWrites(page, platform);
-  await resize(page, C, { x: 40, y: 30 }, 'while the resize is saved');
-  await letGo(true);
+  await whileHeld(page, platform, async (letGo) => {
+    await resize(page, C, { x: 40, y: 30 }, 'while the resize is saved');
+    await letGo(true);
+  });
   await page.waitFor(`!!document.querySelector('.toast-error')`, 'the failed resize reported');
   await isBox(page, C, grown, 'a resize that failed');
   await page.click('.toast-error button', 'Dismiss');
@@ -232,22 +241,26 @@ async function saving({ page, platform }: Target): Promise<void> {
   await isBox(page, C, grown, 'and its redo');
 
   // A reload while the resize is being saved: it is saved at the next start.
-  letGo = await holdWrites(page, platform);
-  const unsaved = await resize(page, C, { x: -40, y: -20 }, 'before the reload');
-  await reloaded(page);
+  let unsaved = await boxOf(page, C);
+  await whileHeld(page, platform, async () => {
+    unsaved = await resize(page, C, { x: -40, y: -20 }, 'before the reload');
+    await reloaded(page);
+  });
   await isBox(page, C, unsaved, 'a resize still being saved at a reload');
 
   // A resize, then a move of the same card before the first is saved or loaded: both stand. And the other way round.
   for (const order of ['resize first', 'move first']) {
     const from = await boxOf(page, C);
-    letGo = await holdWrites(page, platform);
-    if (order === 'resize first') await resize(page, C, { x: 30, y: 20 }, order);
-    await drag(page, C, { x: 0, y: 20 });
-    await eventually(() => boxOf(page, C), (now) => now.y > from.y, () => `${order}: the card did not move`);
-    if (order === 'move first') await resize(page, C, { x: -30, y: -20 }, order);
-    const both = await boxOf(page, C);
-    expect(both.y > from.y && both.w !== from.w, `${order}: the move or the resize is not shown: ${JSON.stringify([from, both])}`);
-    await letGo();
+    let both = from;
+    await whileHeld(page, platform, async (letGo) => {
+      if (order === 'resize first') await resize(page, C, { x: 30, y: 20 }, order);
+      await drag(page, C, { x: 0, y: 20 });
+      await eventually(() => boxOf(page, C), (now) => now.y > from.y, () => `${order}: the card did not move`);
+      if (order === 'move first') await resize(page, C, { x: -30, y: -20 }, order);
+      both = await boxOf(page, C);
+      expect(both.y > from.y && both.w !== from.w, `${order}: the move or the resize is not shown: ${JSON.stringify([from, both])}`);
+      await letGo();
+    });
     await isBox(page, C, both, `${order}, saved`);
     await reloaded(page);
     await isBox(page, C, both, `${order}, after a reload`);
