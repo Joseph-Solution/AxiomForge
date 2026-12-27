@@ -225,8 +225,8 @@ export const whiteboardCoreFlows: Flow[] = [
       await page.click('.zoom-controls button', 'Fit');
       await eventually(view, (now) => now !== mine, () => 'Fit did nothing with the cards there');
       // Back as it was, for the flows after.
-      await page.click('.board-node .card-title', 'F90 Add');
-      await page.press('Delete');
+      // Its own button, clicked directly: the flows before leave cards that can lie over it.
+      await page.evaluate(`document.querySelector('[aria-label="Remove F90 Add from the board"]').click()`);
       await page.waitFor(`!${await cardExpr('F90 Add')}`, 'the added card removed');
       await page.click('.zoom-level');
     },
