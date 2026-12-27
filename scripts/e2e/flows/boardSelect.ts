@@ -9,19 +9,19 @@ import { BOTH, MENU_CLOSED, clickUndo, eventually, expect, holdOf, holdRead, rel
 import type { Target } from '../targets';
 
 /** Far from what other flows put on the board. */
-const ORIGIN = { x: -6000, y: -6000 };
-const at = (x: number, y: number) => ({ x: ORIGIN.x + x, y: ORIGIN.y + y });
-const [A, B, C, HUB, LINK] = ['F95 A', 'F95 B', 'F95 C', 'F95 Hub', 'F95 Link'];
+export const ORIGIN = { x: -6000, y: -6000 };
+export const at = (x: number, y: number) => ({ x: ORIGIN.x + x, y: ORIGIN.y + y });
+export const [A, B, C, HUB, LINK] = ['F95 A', 'F95 B', 'F95 C', 'F95 Hub', 'F95 Link'];
 /** The ids of the two relations, which is how the Inspector's details name them. */
-const [HUB_ID, LINK_ID] = ['e2e-f95-hub', 'e2e-f95-link'];
+export const [HUB_ID, LINK_ID] = ['e2e-f95-hub', 'e2e-f95-link'];
 /** A hub of the three notes, with no place of its own, comes up between them; a link from A to C, its label below it. */
 const PLACES = [at(-230, -120), at(30, -120), at(-100, 80)];
 
-const node = (name: string) => `.board-node[aria-label="${name}"]`;
+export const node = (name: string) => `.board-node[aria-label="${name}"]`;
 const EDITOR = '.inspector-editor .ProseMirror';
 
 /** What the board outlines, what it says is in the group, and what the Inspector shows. */
-const seen = (page: Page) =>
+export const seen = (page: Page) =>
   page.evaluate<{ outlined: string; pressed: string; count: string; inspector: string; shows: string }>(`(() => {
     const names = (selector) => [...document.querySelectorAll(selector)].map((n) => n.getAttribute('aria-label')).sort().join(', ');
     const pane = document.querySelector('.inspector-pane');
@@ -35,7 +35,7 @@ const seen = (page: Page) =>
     };
   })()`);
 
-async function grouped(page: Page, names: string[], what: string): Promise<void> {
+export async function grouped(page: Page, names: string[], what: string): Promise<void> {
   const list = [...names].sort().join(', ');
   const count = `${names.length} selected`;
   await eventually(
@@ -46,7 +46,7 @@ async function grouped(page: Page, names: string[], what: string): Promise<void>
 }
 
 /** No group: only the selection is outlined, and the Inspector shows what is selected. */
-async function plain(page: Page, selected: string, what: string, outlined = selected): Promise<void> {
+export async function plain(page: Page, selected: string, what: string, outlined = selected): Promise<void> {
   await eventually(
     () => seen(page),
     (s) => s.outlined === outlined && s.pressed === '' && s.count === '' && s.shows === selected && s.inspector.includes('Details'),
@@ -55,35 +55,35 @@ async function plain(page: Page, selected: string, what: string, outlined = sele
 }
 
 /** Clicks the middle of a card, which must be what is there: on a narrow window a panned card can be under the list. */
-async function click(page: Page, name: string, modifiers = 0): Promise<void> {
+export async function click(page: Page, name: string, modifiers = 0): Promise<void> {
   const spot = await page.center(node(name));
   const hit = await page.evaluate<string | null>(`document.elementFromPoint(${spot.x}, ${spot.y})?.closest('.board-node')?.getAttribute('aria-label') ?? null`);
   expect(hit === name, `a click for ${name} would land on ${hit ?? 'something else'}`);
   await page.clickAt(spot, { modifiers });
 }
-const focus = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(node(name))}).focus()`);
-const placeOf = (page: Page, name: string) => page.evaluate<string>(`(({ style }) => style.left + ' ' + style.top)(document.querySelector(${JSON.stringify(node(name))}))`);
+export const focus = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(node(name))}).focus()`);
+export const placeOf = (page: Page, name: string) => page.evaluate<string>(`(({ style }) => style.left + ' ' + style.top)(document.querySelector(${JSON.stringify(node(name))}))`);
 /** A spot of the board with nothing on it, below the cards brought to the middle. */
-const bare = async (page: Page) => {
+export const bare = async (page: Page) => {
   const middle = await page.center('.canvas-viewport');
   return { x: middle.x, y: middle.y + 220 };
 };
 
 /** Selects `name` in the ordinary way, and waits for it. */
-async function select(page: Page, name: string, shows = name): Promise<void> {
+export async function select(page: Page, name: string, shows = name): Promise<void> {
   await click(page, name);
   await sleep(150); // one selected already looks it before the click has done its work
   await plain(page, shows, `a click on ${name}`, name);
 }
 
 /** A group of A, which is selected, and B. */
-async function makeGroup(page: Page): Promise<void> {
+export async function makeGroup(page: Page): Promise<void> {
   await select(page, A);
   await click(page, B, CTRL);
   await grouped(page, [A, B], 'Ctrl+click on a second card');
 }
 
-async function withOwnCards({ page, platform }: Target, check: () => Promise<void>, more: { id: string; title: string; at?: { x: number; y: number } }[] = []): Promise<void> {
+export async function withOwnCards({ page, platform }: Target, check: () => Promise<void>, more: { id: string; title: string; at?: { x: number; y: number } }[] = []): Promise<void> {
   const viewId = await page.evaluate<string>(VIEW_ID[platform]);
   const { entities: [like], placements: [place] } = boardRows(viewId, 1);
   const now = Date.now();
@@ -347,28 +347,28 @@ async function onPaintedBoard(page: Page): Promise<void> {
 // ------------------------------------------------------------ F96: the switch, a box, Ctrl+A
 
 /** A place of the board, from ORIGIN, on the page. */
-const spot = (page: Page, [x, y]: [number, number]) => middleOf(page, { x: ORIGIN.x + x - 100, y: ORIGIN.y + y - 38 });
+export const spot = (page: Page, [x, y]: [number, number]) => middleOf(page, { x: ORIGIN.x + x - 100, y: ORIGIN.y + y - 38 });
 /** A card of its own far out of view, and a note that is on no board, with a title too long for a narrow toolbar. */
 const FAR = 'F96 Far';
 const LONG = 'F96 a title far too long for the toolbar of a narrow board';
-const tool = (name: string) => `.tool-switch button[aria-label="${name}"]`;
+export const tool = (name: string) => `.tool-switch button[aria-label="${name}"]`;
 const onTool = (page: Page) => page.evaluate<string>(`[...document.querySelectorAll('.tool-switch button[aria-pressed="true"]')].map((b) => b.getAttribute('aria-label')).join()`);
 const viewOf = (page: Page) => page.evaluate<string>(`document.querySelector('.canvas-world').style.transform`);
-const boxOf = (page: Page) =>
+export const boxOf = (page: Page) =>
   page.evaluate<{ x: number; y: number } | null>(`(() => { const r = document.querySelector('.select-box')?.getBoundingClientRect(); return r ? { x: r.left, y: r.top } : null; })()`);
 const cursor = (page: Page) => page.evaluate<string>(`getComputedStyle(document.querySelector('.canvas-viewport')).cursor`);
 const outlines = (page: Page, names: string[], what: string) =>
   eventually(() => seen(page), (s) => s.outlined === [...names].sort().join(', '), (s) => `${what}: outlined "${s.outlined}", not ${names.join(', ')}`);
 
 /** A spot of the page, which must be the empty board: a press elsewhere would check nothing. */
-async function bareAt(page: Page, at: { x: number; y: number }): Promise<{ x: number; y: number }> {
+export async function bareAt(page: Page, at: { x: number; y: number }): Promise<{ x: number; y: number }> {
   const hit = await page.evaluate<string>(`((e) => e?.closest('.canvas-viewport') && !e.closest('[data-board-id]') ? '' : (e?.outerHTML.slice(0, 80) ?? 'nothing'))(document.elementFromPoint(${at.x}, ${at.y}))`);
   expect(hit === '', `a press at ${Math.round(at.x)},${Math.round(at.y)} would land on ${hit}, not on the empty board`);
   return at;
 }
 
 /** Presses on the empty board at `from` and moves to `to`, the button still down. The keys are held for the press only. */
-async function drawBox(page: Page, from: [number, number], to: [number, number], modifiers = 0): Promise<{ x: number; y: number }> {
+export async function drawBox(page: Page, from: [number, number], to: [number, number], modifiers = 0): Promise<{ x: number; y: number }> {
   const [a, b] = [await bareAt(page, await spot(page, from)), await spot(page, to)];
   await page.mouse('mouseMoved', a, { button: 'none' });
   await page.mouse('mousePressed', a, { modifiers, buttons: 1 });
@@ -376,8 +376,8 @@ async function drawBox(page: Page, from: [number, number], to: [number, number],
   await page.mouse('mouseMoved', b, { buttons: 1 });
   return b;
 }
-const release = (page: Page, at: { x: number; y: number }) => page.mouse('mouseReleased', at, { buttons: 0 });
-async function box(page: Page, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
+export const release = (page: Page, at: { x: number; y: number }) => page.mouse('mouseReleased', at, { buttons: 0 });
+export async function box(page: Page, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
   await release(page, await drawBox(page, from, to, modifiers));
 }
 
