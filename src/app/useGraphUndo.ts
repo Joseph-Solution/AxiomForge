@@ -6,6 +6,7 @@ import { getDisplayName } from '../core/tiptap';
 import { changeBodies, editorOfKey, openEditors, type OpenEditor } from '../editor/openEditors';
 import { graphStore } from '../store';
 import { blockMoveStep, type BlockMove, type MovedBlocks } from '../ui/blockMoveSteps';
+import { cancelDrag } from '../ui/cancelDrag';
 import { UserNotice } from '../ui/notice';
 import { TaskQueue } from '../ui/taskQueue';
 import { UndoHistory, type RecordUndo, type UndoStep } from '../ui/undoHistory';
@@ -44,6 +45,8 @@ export function useGraphUndo(options: GraphUndoOptions) {
   const [history] = useState(() => new UndoHistory({ onChange: () => setHistoryChanges((n) => n + 1) }));
   /** Moves, undos and redos, one at a time: which history a key in a note goes to depends on the one before. */
   const [inOrder] = useState(() => new TaskQueue());
+  /** The key held now has called a drag off, and is spent. */
+  const [hold] = useState(() => ({ spent: false }));
 
   /** A change from the Inspector or the whiteboard: its undo step, and the toast once it lands. */
   const offerUndo = useCallback<RecordUndo>(
@@ -114,6 +117,14 @@ export function useGraphUndo(options: GraphUndoOptions) {
     const onKeyDown = (event: KeyboardEvent) => {
       // Before anything else: a hold's first press may go elsewhere (the input method, a field, a menu).
       const pressed = history.press(event.repeat);
+      // A drag is called off first: that press, and its repeats, do nothing else (docs/architecture/undo.md).
+      if (!event.repeat) hold.spent = false;
+      if (undoCommand(pick(event)) && cancelDrag()) hold.spent = true;
+      if (hold.spent) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const element = event.target instanceof HTMLElement ? event.target : null;
       const editor = event.isComposing ? null : editorOfKey(element);
       const noteCommand = editor && undoCommand(pick(event));
@@ -140,7 +151,7 @@ export function useGraphUndo(options: GraphUndoOptions) {
     // Before the editor's own keys, which would undo typing while a move is newer.
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [history, inOrder, step, stepInOrder]);
+  }, [history, hold, inOrder, step, stepInOrder]);
 
   return { history, offerUndo, moving, stepInOrder };
 }

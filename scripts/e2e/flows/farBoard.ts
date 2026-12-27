@@ -12,14 +12,14 @@ type Point = { x: number; y: number };
 const ORIGIN = { x: 0, y: 9000 };
 const CARDS = 250;
 /** Two cards of its own, away from the others and their hubs: nothing lies over them. */
-const ONE = { id: 'e2e-far-one', name: 'E2E Far one', at: { x: ORIGIN.x - 1400, y: ORIGIN.y } };
+export const ONE = { id: 'e2e-far-one', name: 'E2E Far one', at: { x: ORIGIN.x - 1400, y: ORIGIN.y } };
 const TWO = { id: 'e2e-far-two', name: 'E2E Far two', at: { x: ORIGIN.x - 1400, y: ORIGIN.y + 1200 } };
 /** A titled link between the two, whose dot is halfway. */
 const LINK = { id: 'e2e-far-link', name: 'E2E Far link', dot: { x: ORIGIN.x - 1300, y: ORIGIN.y + 638 } };
 const BARE = { x: ORIGIN.x - 700, y: ORIGIN.y + 600 };
 
 /** Puts a board of 252 cards and some 500 connections beside what is there, runs `check` on it, and takes it away again. */
-async function onLargeBoard({ page, platform }: Target, check: () => Promise<void>): Promise<void> {
+export async function onLargeBoard({ page, platform }: Target, check: () => Promise<void>): Promise<void> {
   const viewId = await page.evaluate<string>(VIEW_ID[platform]);
   const rows = boardRows(viewId, CARDS, { id: 'e2e-far', name: 'E2E Far card', origin: ORIGIN });
   const [like] = rows.entities;
@@ -82,9 +82,9 @@ const onPage = (page: Page, { x, y }: Point) =>
     return { x: r.left + m.e + ${x} * m.a, y: r.top + m.f + ${y} * m.a };
   })()`);
 /** The middle of a card put there. */
-const middleOf = (page: Page, at: Point) => onPage(page, { x: at.x + 100, y: at.y + 38 });
+export const middleOf = (page: Page, at: Point) => onPage(page, { x: at.x + 100, y: at.y + 38 });
 const zoomOf = (page: Page) => page.evaluate<number>(`new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform).a`);
-const PAINTED = `!!document.querySelector('.canvas-far')`;
+export const PAINTED = `!!document.querySelector('.canvas-far')`;
 const drawnNodes = (page: Page) => page.count('.board-node');
 
 /** The colour the canvas has at a place on the page, as "r,g,b,a"; a of 0: nothing painted. */
@@ -100,7 +100,7 @@ const paintedAt = (page: Page, at: Point) =>
   })()`);
 
 /** Ctrl+scroll to this zoom, with this place of the board staying where it is on the page. */
-async function zoomTo(page: Page, zoom: number, around: Point): Promise<void> {
+export async function zoomTo(page: Page, zoom: number, around: Point): Promise<void> {
   const at = await onPage(page, around);
   // A few tries: how far a wheel step zooms depends on the display's scale.
   for (let tries = 0; tries < 6 && Math.abs((await zoomOf(page)) - zoom) >= 0.005; tries++) {
@@ -129,7 +129,7 @@ async function bring(page: Page, place: Point): Promise<void> {
 }
 
 /** The element under the pointer there says this name. */
-async function hoverSays(page: Page, at: Point, name: string | null, what: string): Promise<void> {
+export async function hoverSays(page: Page, at: Point, name: string | null, what: string): Promise<void> {
   await page.mouse('mouseMoved', at, { button: 'none' });
   await eventually(
     () => page.evaluate<string | null>(`document.elementFromPoint(${at.x}, ${at.y})?.closest('.board-node')?.getAttribute('title')?.split('\\n')[0] ?? null`),
