@@ -267,10 +267,17 @@ async function onTheWay({ page, platform }: Target): Promise<void> {
   // The same pointer, the board scrolled and zoomed under it until the far card is there. Without the focus, the
   // card the drag began on is taken out of the page once it is out of view.
   await page.evaluate('document.activeElement.blur()');
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: from.x, y: from.y, deltaX: 0, deltaY: 1960, buttons: 1 });
+  // The wheel turned until the far card is under the pointer: how far a step scrolls depends on the display's scale.
+  const wheel = (deltaY: number, modifiers = 0) => page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: from.x, y: from.y, deltaX: 0, deltaY, modifiers, buttons: 1 });
+  const farOff = () => page.evaluate<number>(`(() => { const m = new DOMMatrix(getComputedStyle(document.querySelector('.canvas-world')).transform); return document.querySelector('.canvas-viewport').getBoundingClientRect().top + m.f + ${at(0, 2000).y + 38} * m.a - ${from.y}; })()`);
+  for (let tries = 0; tries < 6 && Math.abs(await farOff()) > 10; tries++) {
+    await wheel(await farOff());
+    await sleep(100);
+  }
   await page.waitFor(`!!document.querySelector('${node(FAR)}') && !document.querySelector('${node(SMALL)}')`, 'the far card never came into view, or the source stayed in the page');
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: from.x, y: from.y, deltaX: 0, deltaY: 120, modifiers: CTRL, buttons: 1 });
+  await wheel(120, CTRL);
   await sleep(200);
+  await eventually(() => marked(page), (id) => id === idOf(FAR), (id) => `a scroll and a zoom brought the far card under the pointer, and the marked card is ${id}`);
   const lineEnd = () => page.evaluate<Point>(`(() => { const l = document.querySelector('.link-layer line'), r = document.querySelector('.link-layer').getBoundingClientRect(); return { x: l.x2.baseVal.value + r.left, y: l.y2.baseVal.value + r.top }; })()`);
   const under = async (spot: Point, what: string) => {
     const end = await lineEnd();
@@ -278,7 +285,7 @@ async function onTheWay({ page, platform }: Target): Promise<void> {
   };
   expect(await lineShown(page), 'the drag ended when the card it began on left the page');
   await under(from, 'after a scroll and a zoom');
-  const goal = await cardMiddle(page, FAR);
+  const goal = { x: from.x + 6, y: from.y + 4 };
   const places = await layout(page);
   await move(page, goal);
   await eventually(() => marked(page), (id) => id === idOf(FAR), (id) => `after a scroll and a zoom the marked card is ${id}`);
