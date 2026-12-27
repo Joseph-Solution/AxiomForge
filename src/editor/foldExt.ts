@@ -5,6 +5,7 @@
 // They last for the session, per note (switching notes keeps them, a reload doesn't; decision #83).
 
 import { Extension } from '@tiptap/core';
+import { closeHistory } from '@tiptap/pm/history';
 import { Slice } from '@tiptap/pm/model';
 import { NodeSelection, Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
 import { dropPoint } from '@tiptap/pm/transform';
@@ -179,6 +180,15 @@ export const Folding = Extension.create<FoldOptions>({
 
   addOptions() {
     return { getNoteId: () => null };
+  },
+
+  // A drop is an undo step of its own, ProseMirror's (one block, nothing folded) and dropBlocks' alike. Here and
+  // not in handleDrop: ProseMirror's drop is dispatched after that has returned. A drop that leaves the note as
+  // it was (a block onto itself) closes nothing, or it would always leave a Ctrl+Z that does nothing.
+  dispatchTransaction({ transaction, next }) {
+    if (transaction.getMeta('uiEvent') !== 'drop' || transaction.doc.eq(transaction.before)) return next(transaction);
+    next(closeHistory(transaction));
+    next(closeHistory(this.editor.state.tr));
   },
 
   addProseMirrorPlugins() {
