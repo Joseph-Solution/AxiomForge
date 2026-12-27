@@ -8,7 +8,7 @@ import { graphStore, type SaveContentResult } from '../store';
 import { MoveBlocksError } from '../store/interface';
 import type { BlockMove, MovedBlocks } from '../ui/blockMoveSteps';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import type { Transaction } from '@tiptap/pm/state';
+import { Selection, type Transaction } from '@tiptap/pm/state';
 import { BlockHandle } from './BlockHandle';
 import type { MoveTargets } from './BlockMenu';
 import { MOVE_BLOCK_EVENT, takeBlocksOut, type MoveBlockRequest } from './blockMove';
@@ -29,6 +29,7 @@ import { SaveScheduler } from './saveScheduler';
 import { SelectionToolbar } from './SelectionToolbar';
 import { blocksDiffer, storedBodyTransaction } from './storedBody';
 import { UserNotice } from '../ui/notice';
+import { takeTyping } from '../ui/typedAhead';
 import { useLatest } from '../ui/useLatest';
 
 /** A body with nothing in it but one empty paragraph. */
@@ -122,8 +123,20 @@ export const BlockEditor = memo(function BlockEditor({
   // pane mounts from an empty state). Child effects run first, so by now <EditorContent> has
   // attached the view; focus synchronously (no rAF: it is throttled in background windows).
   useEffect(() => {
-    if (editor && autofocus && !editor.isDestroyed) editor.commands.focus('end');
-  }, [editor, autofocus]);
+    if (!editor || !autofocus || editor.isDestroyed) return;
+    // With what was typed for a new entity while it was being made (ui/typedAhead.ts).
+    return takeTyping(entityId, (lines, focus) => {
+      if (lines.length > 0) {
+        const { doc, schema, tr } = editor.state;
+        const typed = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
+        tr.replaceWith(isBlankDoc(doc) ? 0 : doc.content.size, doc.content.size, typed);
+        editor.view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)));
+      }
+      if (!focus) return;
+      editor.commands.focus('end');
+      editor.view.focus(); // at once: the command waits a frame, and a key typed until then would be lost
+    });
+  }, [editor, autofocus, entityId]);
 
   // After the autofocus above, so the revealed block keeps the cursor. By now <EditorContent> has
   // attached the view (child effects run first), so the block can be scrolled to.

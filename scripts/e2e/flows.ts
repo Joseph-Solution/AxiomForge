@@ -23,6 +23,7 @@ import { oneTabFlows } from './flows/oneTab';
 import { outlineAndBlocksFlows } from './flows/outlineAndBlocks';
 import { startupAndTransferFlows } from './flows/startupAndTransfer';
 import { trashAndScaleFlows } from './flows/trashAndScale';
+import { typedAheadFlows } from './flows/typedAhead';
 import { undoAndBoardFlows } from './flows/undoAndBoard';
 import { whiteboardCoreFlows } from './flows/whiteboardCore';
 
@@ -45,6 +46,7 @@ export const flows: Flow[] = [
   ...boardRemoveFlows,
   ...boardResizeFlows,
   ...boardNewNoteFlows,
+  ...typedAheadFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,
   ...movedBlocksFlows,

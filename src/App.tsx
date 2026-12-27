@@ -17,6 +17,7 @@ import { quoted } from './ui/entitySteps';
 import { latestRun } from './ui/latestRun';
 import { UserNotice, damagedEditsNotice } from './ui/notice';
 import { SwitchIntent } from './ui/switchIntent';
+import { endTyping, typingShows } from './ui/typedAhead';
 import { useKeptSetting } from './ui/useKeptSetting';
 import { useLatest } from './ui/useLatest';
 import { CENTER_VIEW_KEY, DEFAULT_CENTER_VIEW, parseCenterView, type CenterView } from './ui/viewState';
@@ -90,6 +91,8 @@ export default function App() {
   }, [intent, setSelectedEntity]);
 
   const { error, toast, reportError, showToast, clearToast, clearError } = useNotifications();
+  // Text typed ahead for an entity whose editor the centre no longer shows is named (ui/typedAhead.ts).
+  useEffect(() => typingShows(centerView === 'editor' ? selectedId : null), [centerView, selectedId]);
   const { openFolders, setFolderOpen, loadOpenFolders } = useOpenFolders();
 
   const readList = useCallback(
@@ -378,7 +381,7 @@ export default function App() {
             />
           </LazyBoundary>
         ) : selected ? (
-          <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={reportError} onRetry={retryEntityPane}>
+          <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={(e) => (reportError(e), endTyping(selected.id))} onRetry={retryEntityPane}>
             <EntityPane
               key={selected.id}
               entity={selected}

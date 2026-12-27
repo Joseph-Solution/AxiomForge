@@ -1335,6 +1335,13 @@ button:disabled {
   border-color: var(--danger);
 }
 
+/* A message can quote what was typed: its lines stay, and a long one scrolls. */
+.toast-error > span {
+  max-height: 50vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
 /* ---------- [[ ]] relation chips ---------- */
 
 .block-editor .tiptap .relation-chip {

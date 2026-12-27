@@ -8,6 +8,7 @@ import { graphStore } from '../store';
 import { activatedStep, deletedStep, pinnedStep, quoted } from '../ui/entitySteps';
 import { UserNotice } from '../ui/notice';
 import type { SwitchIntent } from '../ui/switchIntent';
+import { holdTyping } from '../ui/typedAhead';
 import { isRefusal, type RecordUndo, type UndoHistory } from '../ui/undoHistory';
 import type { CenterView } from '../ui/viewState';
 import { folderRefusal } from './useFolderActions';
@@ -65,7 +66,12 @@ export function useEntityActions(options: EntityActionsOptions) {
     async (kind: 'note' | 'relation', folderId: string | null = null, card?: NewCard) => {
       // The new one is opened, or with a card selected, unless another is asked for meanwhile.
       const stillAsked = card ? intent.select(card.id) : intent.ask('');
-      if (!(await pendingSaved())) return false;
+      // What is typed until the new one's editor is there; a card has a field of its own.
+      const typedFor = card ? null : holdTyping(kind, reportError);
+      if (!(await pendingSaved())) {
+        typedFor?.(null);
+        return false;
+      }
       let entity: Entity;
       try {
         // Filled in once the write says the id: an undo waits for the write, so it has it by then.
@@ -80,9 +86,11 @@ export function useEntityActions(options: EntityActionsOptions) {
         entity = await done;
       } catch (e) {
         reportError(folderId ? folderRefusal(e, 'That folder') : e);
+        typedFor?.(null);
         return false;
       }
       // The note is made, whatever the reads after it do.
+      let opened: string | null = null;
       try {
         if (folderId) setFolderOpen(folderId, true);
         setSearch(clearedFor);
@@ -94,10 +102,12 @@ export function useEntityActions(options: EntityActionsOptions) {
             setJustCreatedId(entity.id);
           }
           setSelectedEntity(fresh);
+          opened = fresh?.id ?? null;
         }
       } catch (e) {
         reportError(e);
       }
+      typedFor?.(opened);
       await refresh().catch(reportError);
       return true;
     },
