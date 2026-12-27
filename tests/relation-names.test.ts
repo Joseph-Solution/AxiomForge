@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { hasBareLinkSlots, isBareLinkCandidate, isListBareLink } from '../src/core/bareLink';
 import { docOf, textNode } from '../src/core/tiptap';
 import { listRows, DEFAULT_SORT } from '../src/list/listRows';
-import { listRelationName, loadRelationNames, visibleUntitledRelationIds } from '../src/list/relationNames';
+import { listRelationName, loadRelationNames, overlayRelationName, parseRelationKey, relationKey, visibleUntitledRelationIds } from '../src/list/relationNames';
 import { trashName } from '../src/list/trash';
 import { EntityEditor } from '../src/workspace/EntityEditor';
 import { addEntity, newStore } from './helpers';
@@ -120,5 +120,28 @@ describe('relation display names in lists (decision #152)', () => {
     );
     expect(html).toContain('value=""');
     expect(html).toContain('placeholder="Alpha → Beta"');
+  });
+
+  test('overlayRelationName never covers a titled summary and comma-containing IDs round-trip through the key', async () => {
+    const titled = { id: 'r1', kind: 'relation' as const, name: 'Real title', titled: true, createdAt: 1, updatedAt: 1, pinnedAt: null, folderId: null };
+    const untitled = { id: 'r1', kind: 'relation' as const, name: 'Untitled Relation', titled: false, createdAt: 1, updatedAt: 1, pinnedAt: null, folderId: null };
+    const cached = new Map([['r1', 'Alpha → Beta']]);
+    expect(overlayRelationName(titled, cached).name).toBe('Real title');
+    expect(overlayRelationName(untitled, cached).name).toBe('Alpha → Beta');
+
+    const store = await newStore();
+    const a = await addEntity(store, '', { title: 'Alpha' });
+    const b = await addEntity(store, '', { title: 'Beta' });
+    await store.importEntities({
+      entities: [{ id: 'comma,rel', kind: 'relation', content: '', props: {}, createdAt: 1, updatedAt: 1 }],
+      roles: [
+        { relationId: 'comma,rel', targetId: a, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+        { relationId: 'comma,rel', targetId: b, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+      ],
+    });
+    const key = relationKey(['comma,rel']);
+    expect(key).not.toBeNull();
+    const names = await loadRelationNames(store, parseRelationKey(key!));
+    expect(names.get('comma,rel')).toBe('Alpha → Beta');
   });
 });

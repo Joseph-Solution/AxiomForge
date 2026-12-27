@@ -1,6 +1,5 @@
 // E3. Derive expectations from the exported rows, independently of the store's lifecycle decisions.
 import { expect } from 'bun:test';
-import { isListBareLink } from '../src/core/bareLink';
 import { extractChips, extractPlainText, getDisplayName } from '../src/core/tiptap';
 import type { RelationRole } from '../src/core/types';
 import type { BackupEntity } from '../src/store/backup';
@@ -129,8 +128,17 @@ async function projections(store: IGraphStore, s: Snapshot, ids: Iterable<string
   const trash = s.graph.entities.filter(e => e.deleteCause === 'user')
     .sort((a, b) => b.deletedAt! - a.deletedAt! || (a.id < b.id ? 1 : -1));
   expect(await store.listTrash()).toEqual(trash.map(e => s.members.get(e.id)!));
+  // Independent bare-link check (decision #152): inline links, or active explicit relations with no
+  // title, no plainText, and two whole-entity source/target slots.
+  const isBare = (e: BackupEntity) => {
+    if (e.kind !== 'relation') return false;
+    if (e.linkOrigin === 'inline') return true;
+    if (e.title?.trim() || (s.plainText.get(e.id) ?? '').trim()) return false;
+    const slots = s.slots(e.id);
+    return slots.length === 2 && slots.every(r => !r.targetBlockId) && slots.some(r => r.roleName === 'source') && slots.some(r => r.roleName === 'target');
+  };
   for (const skipBareLinks of [false, true]) {
-    const expected = active.filter(e => !skipBareLinks || !isListBareLink({ ...e, text: s.plainText.get(e.id) }, s.slots(e.id))).map(e => ({
+    const expected = active.filter(e => !skipBareLinks || !isBare(e)).map(e => ({
       id: e.id, kind: e.kind, name: getDisplayName(e, s.plainText.get(e.id)), titled: !!e.title?.trim(),
       createdAt: e.createdAt, updatedAt: e.updatedAt, pinnedAt: e.pinnedAt ?? null, folderId: e.folderId ?? null,
     }));

@@ -259,7 +259,7 @@ function readerOf({ entities, summaries, roles, views, placements, placementStam
         const ids = list.filter((r) => isBareLinkCandidate({ kind: r.kind, title: r.title, text: r.plainText ?? r.firstLine, linkOrigin: r.inline ? 'inline' : 'explicit' })).map((r) => r.id);
         if (ids.length === 0) return null;
         const byRel = new Map<string, RelationRole[]>();
-        for (const r of ids.length > 200 ? await roles.toArray() : await roles.where('relationId').anyOf(ids).toArray()) {
+        for (const r of ids.length >= 1000 ? await roles.toArray() : await roles.where('relationId').anyOf(ids).toArray()) {
           (byRel.get(r.relationId) ?? byRel.set(r.relationId, []).get(r.relationId)!).push(r);
         }
         return new Set(ids.filter((id) => hasBareLinkSlots(byRel.get(id) ?? [])));

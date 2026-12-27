@@ -1,5 +1,5 @@
 // Bare-link predicate for list filtering (decision #152): inline [[ ]] link, or active explicit
-// relation with no title, no text of its own, and two whole-note source/target slots.
+// relation with no title, no text of its own, and two source/target slots to a whole note or relation.
 import { ROLE_SOURCE, ROLE_TARGET, type Entity, type RelationRole } from './types';
 
 export type BareLinkRow = Pick<Entity, 'kind' | 'deletedAt' | 'linkOrigin'> & { title?: string | null; text?: string | null };

@@ -1067,22 +1067,60 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect(batch.map((r) => r.relation.id).sort()).toEqual([explicitBare, oneTrashedEnd].sort());
         expect(batch.find((r) => r.relation.id === oneTrashedEnd)!.roles.find((r) => r.roleName === 'target')?.target?.title).toBe('Gamma');
 
-        // Interleaved notes + >200 explicit bare links: no short, doubled or missing rows, and folder counts match.
+        // Role renamed away and back, and one end unlinked and put back: returns to All, then leaves All again.
+        const [srcRole] = await store.getRelationRoles(explicitBare);
+        await store.patchRole(srcRole.id, { roleName: 'claim' });
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).toContain(explicitBare);
+        await store.patchRole(srcRole.id, { roleName: 'source' });
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).not.toContain(explicitBare);
+        const removed = (await store.unlinkRole(srcRole.id))!;
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).toContain(explicitBare);
+        await store.linkRole({ id: removed.id, relationId: explicitBare, targetId: removed.targetId, roleName: 'source', sortOrder: removed.sortOrder });
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).not.toContain(explicitBare);
+
+        // Explicit bare link between a note and another relation stays out of All and in Relations.
+        const toRelation = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: explicitTitled, roleName: 'target' }] })).id;
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).not.toContain(toRelation);
+        expect((await store.listSummaries({ kind: 'relation' })).map((s) => s.id)).toContain(toRelation);
+
+        // Known limit (finding 1): a relation whose only text is a chip to a note purged for good has empty plainText,
+        // so it leaves All and stays in Relations.
+        const temp = await addEntity(store, '', { title: 'Temp' });
+        const chipOnly = (await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] })).id;
+        const inner = await store.createBinaryLink(chipOnly, temp);
+        await store.saveContent(chipOnly, textDoc([chipNode(inner.id, temp)]));
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).toContain(chipOnly);
+        await store.deleteEntity(temp);
+        await store.purgeEntities([temp]);
+        expect((await store.listSummaries({ skipBareLinks: true })).map((s) => s.id)).not.toContain(chipOnly);
+        expect((await store.listSummaries({ kind: 'relation' })).map((s) => s.id)).toContain(chipOnly);
+
+        // Interleaved notes + >1,000 explicit bare links in one import (exercises scan branch on both stores):
+        // exact updatedAt order, no short, doubled or missing entries, and matching folder counts.
         const folder = await store.createFolder({ name: 'Mixed' });
+        const importEntities: Array<{ id: string; kind: 'note' | 'relation'; title?: string; content: string; props: Record<string, unknown>; createdAt: number; updatedAt: number; folderId: string }> = [];
+        const importRoles: Array<{ relationId: string; targetId: string; targetBlockId: null; roleName: string; sortOrder: number }> = [];
         const keptNotes: string[] = [];
-        for (let i = 0; i < 210; i++) {
-          const link = await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] });
-          await store.setFolder([{ id: link.id, folderId: folder.id }]);
-          if (i % 10 === 0) {
-            const n = await addEntity(store, '', { title: `Page note ${i}` });
-            await store.setFolder([{ id: n, folderId: folder.id }]);
-            keptNotes.push(n);
+        const baseTs = 10_000_000;
+        for (let i = 0; i < 1010; i++) {
+          const linkId = `bulk-link-${String(i).padStart(4, '0')}`;
+          importEntities.push({ id: linkId, kind: 'relation', content: '', props: {}, createdAt: baseTs + i * 2, updatedAt: baseTs + i * 2, folderId: folder.id });
+          importRoles.push(
+            { relationId: linkId, targetId: a, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+            { relationId: linkId, targetId: b, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+          );
+          if (i % 50 === 0) {
+            const noteId = `bulk-note-${String(i).padStart(4, '0')}`;
+            importEntities.push({ id: noteId, kind: 'note', title: `Page note ${i}`, content: '', props: {}, createdAt: baseTs + i * 2 + 1, updatedAt: baseTs + i * 2 + 1, folderId: folder.id });
+            keptNotes.push(noteId);
           }
         }
+        await store.importEntities({ entities: importEntities, roles: importRoles });
         const pagedAll = await store.listSummaries({ skipBareLinks: true });
         expect(new Set(pagedAll.map((s) => s.id)).size).toBe(pagedAll.length);
-        expect(pagedAll.filter((s) => s.folderId === folder.id).map((s) => s.id).sort()).toEqual(keptNotes.sort());
-        expect((await store.listSummaries({ kind: 'relation' })).filter((s) => s.folderId === folder.id)).toHaveLength(210);
+        // Exact newest-first order preserved without sorting.
+        expect(pagedAll.filter((s) => s.folderId === folder.id).map((s) => s.id)).toEqual([...keptNotes].reverse());
+        expect((await store.listSummaries({ kind: 'relation' })).filter((s) => s.folderId === folder.id)).toHaveLength(1010);
       });
 
       test('a write that fails changes no summary', async () => {

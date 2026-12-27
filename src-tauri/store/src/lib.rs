@@ -245,7 +245,7 @@ pub enum Request {
         kind: Option<String>,
         #[serde(default)]
         terms: Vec<String>,
-        /// Leave out bare links (inline links, and explicit unnamed 2-slot whole-note source/target links).
+        /// Leave out bare links (inline links, and explicit unnamed 2-slot source/target links to a whole note or relation).
         #[serde(default)]
         skip_bare_links: bool,
         /// Where the terms must appear.
@@ -423,11 +423,11 @@ fn summary_line(title: Option<&str>, plain_text: &str) -> Option<String> {
     blank.then(|| plain_text.split('\n').next().unwrap_or("").chars().take(SUMMARY_LINE_MAX).collect())
 }
 
-/// Candidate relations with exactly two whole-note slots: one `source` and one `target` (`hasBareLinkSlots`).
+/// Candidate relations with exactly two slots (`source` and `target`) to a whole note or relation (`hasBareLinkSlots`).
 fn bare_explicit_ids(tx: &Transaction, candidates: &[String]) -> Result<HashSet<String>> {
     let wanted: HashSet<&str> = candidates.iter().map(String::as_str).collect();
     let mut masks: HashMap<String, u8> = HashMap::with_capacity(candidates.len());
-    let scan_all = candidates.len() > 200;
+    let scan_all = candidates.len() >= 1000;
     let sql = if scan_all { "SELECT relation_id, role_name, target_block_id FROM relation_roles" }
         else { "SELECT relation_id, role_name, target_block_id FROM relation_roles WHERE relation_id IN (SELECT value FROM json_each(?1))" };
     let mut stmt = tx.prepare_cached(sql)?;

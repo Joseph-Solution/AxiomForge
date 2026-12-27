@@ -668,10 +668,10 @@ fn list_summaries_skip_bare_links_checks_explicit_slots_in_both_paths() {
     ids.sort();
     assert_eq!(ids, ["A", "B", "explicit-block", "explicit-custom", "explicit-one", "explicit-titled"]);
 
-    // Exceed the 200-candidate threshold so the full-table scan branch runs too.
+    // Exceed the 1,000-candidate threshold so the full-table scan branch runs too.
     entities.clear();
     roles.clear();
-    for i in 0..210 {
+    for i in 0..1010 {
         let id = format!("bulk-{i}");
         entities.push(rel(&id, "explicit", None, ""));
         roles.push(slot(&format!("bs-{i}"), &id, "A", None, "source", 0));

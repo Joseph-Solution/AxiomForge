@@ -11,7 +11,7 @@ import { useToday } from '../ui/useToday';
 import { formatRelative } from './formatRelative';
 import { SPACE_MENU, entityMenu, folderMenu, menuSubject, type EntityAction, type FolderAction, type ListMenuTarget, type SpaceAction } from './listMenu';
 import { dateOf, folderTree, listRows, type FolderView, type ListRow, type ListSort } from './listRows';
-import { useRelationNames, visibleUntitledRelationIds } from './relationNames';
+import { overlayRelationName, useRelationNames, visibleUntitledRelationIds } from './relationNames';
 import { ROW_HEIGHT, visibleRows, type ListViewport } from './visibleRows';
 
 /** A folder dragged in the list. Its id; read only from a drag that started in this list. */
@@ -220,7 +220,7 @@ export function EntityRows(props: EntityRowsProps) {
   const focused = keep === null ? -1 : rows.findIndex((row) => keyOf(row) === keep);
   const visible = useMemo(() => visibleRows(rows.length, viewport, focused), [rows.length, viewport, focused]);
   const relationNames = useRelationNames(useMemo(() => visibleUntitledRelationIds(rows, visible), [rows, visible]));
-  const named = (e: EntitySummary) => { const n = relationNames.get(e.id); return n && n !== e.name ? { ...e, name: n } : e; };
+  const named = (e: EntitySummary) => overlayRelationName(e, relationNames);
   const menuEntity = menu && subject?.kind === 'entity' ? named(subject.entity) : null;
 
   const menuProps = { near: nearMenu, onClose: closeMenu };
@@ -371,10 +371,10 @@ export function EntityRows(props: EntityRowsProps) {
                   draggable
                   onDragStart={(e) => {
                     // Dropped on the whiteboard (canvas/Whiteboard.tsx), or on a folder.
-                    e.dataTransfer.setData(ENTITY_DRAG_TYPE, JSON.stringify({ id: entity.id, kind: entity.kind, name: entity.name }));
-                    e.dataTransfer.setData('text/plain', entity.name);
+                    e.dataTransfer.setData(ENTITY_DRAG_TYPE, JSON.stringify({ id: row.entity.id, kind: row.entity.kind, name: row.entity.name }));
+                    e.dataTransfer.setData('text/plain', row.entity.name);
                     e.dataTransfer.effectAllowed = 'copyMove';
-                    startDrag({ kind: 'entity', entity });
+                    startDrag({ kind: 'entity', entity: row.entity });
                   }}
                 >
                   <span className={`kind kind-${entity.kind}`}>{entity.kind}</span>
