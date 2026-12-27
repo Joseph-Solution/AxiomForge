@@ -163,9 +163,12 @@ export const dragCancelFlows: Flow[] = [
       const NAMING = `document.activeElement?.classList.contains('folder-name-input')`;
       await page.click('button[title="New folder"]');
       await page.waitFor(NAMING, 'the new folder’s name, to type');
+      // A name of its own: the folder stays, and F68 makes its own "New folder".
+      await page.press('a', CTRL);
+      await page.type('F93 Folder');
       await page.press('Enter');
-      const row = `${FOLDER_ROW('New folder')}.querySelector('.entity-row')`;
-      await page.waitFor(`!!${FOLDER_ROW('New folder')}?.querySelector('.entity-name')`, 'the folder named');
+      const row = `${FOLDER_ROW('F93 Folder')}.querySelector('.entity-row')`;
+      await page.waitFor(`!!${FOLDER_ROW('F93 Folder')}?.querySelector('.entity-name')`, 'the folder named');
       await callOff('Escape with a rename open', async (p) => {
         await p.evaluate(`${row}.focus()`);
         await p.press('F2');
