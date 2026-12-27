@@ -1848,6 +1848,13 @@ button:disabled {
   }
 }
 
+/* The narrowest: a letter or two of the hint would say nothing. */
+@container (max-width: 320px) {
+  .canvas-hint {
+    visibility: hidden;
+  }
+}
+
 /* Fit is disabled until the cards are loaded: dimmed only if that takes a while, so a quick start doesn't flash. */
 .zoom-controls button:disabled {
   opacity: 1;
