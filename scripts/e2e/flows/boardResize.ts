@@ -128,19 +128,15 @@ async function sizes({ page }: Target): Promise<void> {
   // Text selected elsewhere on the page doesn't take the drag.
   await page.evaluate(`getSelection().selectAllChildren(document.querySelector('.canvas-hint'))`);
   const larger = await resize(page, C, { x: 60, y: 40 }, 'a drag outward');
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, start, 'Ctrl+Z after a resize');
   await toast(page, `Undone: Resized “${C}”`);
   await redo(page);
   await isBox(page, C, larger, 'the redo of a resize');
-  await sleep(SAVE_MS);
   await reloaded(page);
   await isBox(page, C, larger, 'the larger card, after a reload');
   const again = await resize(page, C, { x: 10, y: 10 }, 'another, to be a step after the reload');
-  await sleep(SAVE_MS);
   const smaller = await resize(page, C, { x: -100, y: -60 }, 'a drag inward');
-  await sleep(SAVE_MS);
 
   // Back where it was, the drag writes nothing: Ctrl+Z undoes the resize before it.
   const k = await zoomOf(page);
@@ -149,12 +145,10 @@ async function sizes({ page }: Target): Promise<void> {
   const back = { x: out.x - 30 * k, y: out.y - 30 * k };
   await page.mouse('mouseMoved', back, { buttons: 1 });
   await release(page, back);
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, again, 'Ctrl+Z after a drag that ended where it began');
   await redo(page);
   await isBox(page, C, smaller, 'and its redo');
-  await sleep(SAVE_MS);
 
   // While it is dragged, the hub that stands between its members follows, and so does a link's label.
   const lines = () => page.evaluate<string>(`[document.querySelector('${node(HUB)}').style.cssText, ...[...document.querySelectorAll('.edge-label')].map((e) => e.style.cssText)].join(' | ')`);
@@ -164,7 +158,6 @@ async function sizes({ page }: Target): Promise<void> {
   await eventually(lines, (now) => now !== before, () => 'the lines did not follow the size during the drag');
   expect((await boxOf(page, HUB)).y > hubBefore.y, 'the automatic hub did not follow the size during the drag');
   // And nothing is written until the release: a reload now has the card as it was.
-  await sleep(SAVE_MS);
   await reloaded(page);
   await isBox(page, C, smaller, 'a reload in the middle of a drag of the handle');
   await release(page, to);
@@ -175,26 +168,21 @@ async function limits({ page }: Target): Promise<void> {
   const start = await boxOf(page, C);
   const most = await resize(page, C, { x: 800, y: 700 }, 'a drag far outward');
   expect(most.w === 600 && most.h === 480, `the largest card is ${most.w} x ${most.h}`);
-  await sleep(SAVE_MS);
   // Further out from the limit changes nothing, and is no step.
   await resize(page, C, { x: 50, y: 50 }, 'a drag past the largest');
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, start, 'Ctrl+Z after a drag that changed nothing at the limit');
   await redo(page);
   await isBox(page, C, most, 'and its redo');
-  await sleep(SAVE_MS);
   const least = await resize(page, C, { x: -900, y: -900 }, 'a drag far inward');
   expect(least.w === 120 && least.h === 44, `the smallest card is ${least.w} x ${least.h}`);
   // The handle and × of the smallest card are both there to be pressed, apart from each other.
   const [cross, grip] = [await rectOf(page, `${node(C)} .node-remove`), await rectOf(page, handle(C))];
   expect(cross.y + cross.h <= grip.y, `× and the handle overlap: ${JSON.stringify([cross, grip])}`);
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, most, 'the undo of the smallest');
   await undo(page);
   await isBox(page, C, start, 'the undo of the largest');
-  await sleep(SAVE_MS);
   await page.click('.zoom-level');
   await zoomTo(page, 0.69, at(0, 0));
 }
@@ -203,7 +191,6 @@ async function calledOff({ page }: Target): Promise<void> {
   const before = await boxOf(page, C);
   await resize(page, C, { x: 20, y: 20 }, 'the step before the drags that are called off');
   const start = await boxOf(page, C);
-  await sleep(SAVE_MS);
   const ways: typeof WAYS = {
     ...WAYS,
     'another change to the board': (p) => p.evaluate(`document.querySelector('[aria-label="Remove ${B} from the board"]').click()`),
@@ -218,15 +205,12 @@ async function calledOff({ page }: Target): Promise<void> {
     await sleep(150);
     await isBox(page, C, start, `the release after ${how}`);
   }
-  await sleep(SAVE_MS);
   await undo(page); // of the removal that the last way asked for
   await page.waitFor(`!!document.querySelector('${node(B)}')`, 'the card put back');
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, before, 'Ctrl+Z after called off drags undoes the resize before them');
   await redo(page);
   await isBox(page, C, start, 'and its redo');
-  await sleep(SAVE_MS);
   await reloaded(page);
   await isBox(page, C, start, 'called off drags, after a reload');
 }
@@ -235,19 +219,17 @@ async function saving({ page, platform }: Target): Promise<void> {
   // A write that fails puts the size back, shows the error and leaves no step.
   const first = await boxOf(page, C);
   const grown = await resize(page, C, { x: 30, y: 20 }, 'the resize before the one that fails');
-  await sleep(SAVE_MS);
+  await sleep(SAVE_MS); // nothing else is left to write
   let letGo = await holdWrites(page, platform);
   await resize(page, C, { x: 40, y: 30 }, 'while the resize is saved');
   await letGo(true);
   await page.waitFor(`!!document.querySelector('.toast-error')`, 'the failed resize reported');
   await isBox(page, C, grown, 'a resize that failed');
   await page.click('.toast-error button', 'Dismiss');
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, C, first, 'Ctrl+Z after a failed resize');
   await redo(page);
   await isBox(page, C, grown, 'and its redo');
-  await sleep(SAVE_MS);
 
   // A reload while the resize is being saved: it is saved at the next start.
   letGo = await holdWrites(page, platform);
@@ -266,7 +248,6 @@ async function saving({ page, platform }: Target): Promise<void> {
     const both = await boxOf(page, C);
     expect(both.y > from.y && both.w !== from.w, `${order}: the move or the resize is not shown: ${JSON.stringify([from, both])}`);
     await letGo();
-    await sleep(SAVE_MS);
     await isBox(page, C, both, `${order}, saved`);
     await reloaded(page);
     await isBox(page, C, both, `${order}, after a reload`);
@@ -275,13 +256,11 @@ async function saving({ page, platform }: Target): Promise<void> {
 
 async function defaultSize({ page }: Target): Promise<void> {
   const own = await resize(page, B, { x: -40, y: 20 }, 'a size of its own');
-  await sleep(SAVE_MS);
   const offered = await menuOf(page, B);
   expect(offered.includes('| Default size |'), `the menu of a card with a size of its own offers ${offered}`);
   await pickItem(page, 'Default size');
   const plainBox = { ...own, w: 200, h: 76 };
   await isBox(page, B, plainBox, 'Default size');
-  await sleep(SAVE_MS);
   const without = await menuOf(page, B);
   expect(!without.includes('Default size'), `the menu of a card of the default size offers ${without}`);
   await closeMenu(page);
@@ -289,19 +268,16 @@ async function defaultSize({ page }: Target): Promise<void> {
   await isBox(page, B, own, 'Ctrl+Z after Default size');
   await redo(page);
   await isBox(page, B, plainBox, 'and its redo');
-  await sleep(SAVE_MS);
   await reloaded(page);
   await isBox(page, B, plainBox, 'Default size, after a reload');
   await resize(page, B, { x: own.w - 200, y: own.h - 76 }, 'a size of its own again');
   const again = await boxOf(page, B);
-  await sleep(SAVE_MS);
 
   // Taken off and brought back by Undo, a card has its size.
   await page.click(`${node(B)} .node-remove`);
   await page.waitFor(`!document.querySelector('${node(B)}')`, 'the card taken off');
   await undo(page);
   await isBox(page, B, again, 'a removal and its undo');
-  await sleep(SAVE_MS);
 
   // The handle of a card of the group is for that card alone, and the group stays.
   await makeGroup(page);
@@ -312,7 +288,6 @@ async function defaultSize({ page }: Target): Promise<void> {
   const groupItems = await menuOf(page, A);
   expect(groupItems === 'Remove 2 from the board | Clear selection', `the menu of the group offers ${groupItems}`);
   await closeMenu(page);
-  await sleep(SAVE_MS);
   await undo(page);
   await isBox(page, B, held, 'the undo of a resize in the group');
   await click(page, C);
@@ -345,10 +320,8 @@ async function zoomed({ page }: Target): Promise<void> {
     expect(covered < card.w * card.h * 0.1, `at ${k} the handle covers ${covered} px² of a card of ${card.w} x ${card.h}`);
     const before = await boxOf(page, C);
     await resize(page, C, { x: 40, y: 30 }, `the handle at ${k}`);
-    await sleep(SAVE_MS);
     await undo(page);
     await isBox(page, C, before, `the undo at ${k}`);
-    await sleep(SAVE_MS);
   }
   await page.click('.zoom-level');
 }
@@ -358,7 +331,6 @@ async function painted({ page }: Target): Promise<void> {
   await bring(page, ONE.at);
   const start = await boxOf(page, ONE.name);
   const larger = await resize(page, ONE.name, { x: 150, y: 100 }, 'on a large board');
-  await sleep(SAVE_MS);
   await page.click('.zoom-controls button', 'Fit');
   await page.waitFor(PAINTED, 'a painted board');
   await page.mouse('mouseMoved', { x: 2, y: 2 }, { button: 'none' });
