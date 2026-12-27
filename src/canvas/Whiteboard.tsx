@@ -504,10 +504,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
         {board && board.nodes.length === 0 && (
           <div className="canvas-empty muted">
-            <p>Drag notes or relations from the list onto the board.</p>
+            <p>Drag notes or relations from the list onto the board, or right-click it for a new note.</p>
           </div>
         )}
-        {size && <NewNoteTitles notes={newNotes.notes} viewport={viewport} size={size} nodes={nodesById} placements={data?.placements} board={viewportRef} onDone={newNotes.done} />}
+        {size && <NewNoteTitles notes={newNotes.notes} viewport={viewport} size={size} font={font} nodes={nodesById} placements={data?.placements} board={viewportRef} onDone={newNotes.done} />}
       </div>
 
       {menu?.group && subject?.kind === 'node' && (

@@ -66,17 +66,24 @@ export function useEntityActions(options: EntityActionsOptions) {
       // The new one is opened, or with a card selected, unless another is asked for meanwhile.
       const stillAsked = card ? intent.select(card.id) : intent.ask('');
       if (!(await pendingSaved())) return false;
+      let entity: Entity;
       try {
         // Filled in once the write says the id: an undo waits for the write, so it has it by then.
         const ids: string[] = [];
         const done = (async () => {
-          const entity = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote(card ? { id: card.id, placement: card.placement } : { folderId }));
-          ids.push(entity.id);
+          const made = await (kind === 'relation' ? graphStore.createRelation({}) : graphStore.createNote(card ? { id: card.id, placement: card.placement } : { folderId }));
+          ids.push(made.id);
           await card?.made();
-          return entity;
+          return made;
         })();
         history.record(activatedStep(graphStore, ids, { label: `New ${kind}`, what: `the new ${kind}` }), done);
-        const entity = await done;
+        entity = await done;
+      } catch (e) {
+        reportError(folderId ? folderRefusal(e, 'That folder') : e);
+        return false;
+      }
+      // The note is made, whatever the reads after it do.
+      try {
         if (folderId) setFolderOpen(folderId, true);
         setSearch(clearedFor);
         setShowTrash(false);
@@ -89,10 +96,9 @@ export function useEntityActions(options: EntityActionsOptions) {
           setSelectedEntity(fresh);
         }
       } catch (e) {
-        reportError(folderId ? folderRefusal(e, 'That folder') : e);
-        return false;
+        reportError(e);
       }
-      await refresh().catch(reportError); // the note is made, whatever this read does
+      await refresh().catch(reportError);
       return true;
     },
     [history, intent, pendingSaved, refresh, reportError, setCenterView, setFolderOpen, setJustCreatedId, setSearch, setSelectedEntity, setShowTrash],

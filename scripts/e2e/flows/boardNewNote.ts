@@ -3,10 +3,10 @@
 import { VIEW_ID } from '../boardRows';
 import { CTRL, sleep, type Page } from '../cdp';
 import type { Target } from '../targets';
-import { ONE, PAINTED, bring, middleOf, onLargeBoard, zoomTo } from './farBoard';
+import { ONE, PAINTED, bring, hoverSays, middleOf, onLargeBoard, zoomTo } from './farBoard';
 import { redo, undo } from './boardGroup';
 import { click, node, release, select } from './boardSelect';
-import { BOTH, MENU_CLOSED, SAVE_MS, WRITE_FAILED, eventually, expect, holdWrites, listHas, listLacks, menuItems, pickItem, reload, rightClickAt, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
+import { BOTH, LIST_COUNT, MENU_CLOSED, SAVE_MS, WRITE_FAILED, eventually, expect, holdWrites, listHas, listLacks, menuItems, pickItem, reload, rightClickAt, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
 import { holdBoard } from './whiteboardCore';
 
 type Point = { x: number; y: number };
@@ -242,7 +242,7 @@ async function selections(target: Target): Promise<void> {
     await newHere(page, await bare(page, 0.5, 0.37));
     await page.type(undone);
     await page.press('Enter');
-    await noField(page, 'Enter before the undo').catch(() => {}); // it stands in for the card meanwhile
+    await eventually(() => page.count(FIELD), (n) => n === 0, () => 'Enter before the undo left the field');
     await undo(page);
     await letGo();
   });
@@ -259,6 +259,9 @@ async function failures(target: Target): Promise<void> {
   await page.type(kept);
   await page.press('Enter');
   await noField(page, 'Enter');
+  await cardIs(page, kept, 'kept');
+  await page.waitFor(listHas(kept), 'kept in the list');
+  const [cardsBefore, notesBefore] = [await page.count('.board-node'), await page.evaluate<number>(LIST_COUNT)];
 
   const named = (text: string) => `“${text}” wasn’t saved: the note couldn’t be created.`;
   for (const [text, closed] of [['F100 lost', false], ['F100 left', true], ['', false]] as const) {
@@ -276,7 +279,12 @@ async function failures(target: Target): Promise<void> {
       (now) => `a failed create of "${text}": "${now}"`,
     );
     await page.click('.toast-error button', 'Dismiss');
-    expect((await page.count('.board-node')) > 0 && (!text || (await page.evaluate<boolean>(listLacks(text)))), `a failed create of "${text}" made a note`);
+    await sleep(200);
+    const [cards, notes] = [await page.count('.board-node'), await page.evaluate<number>(LIST_COUNT)];
+    expect(
+      cards === cardsBefore && notes === notesBefore && (!text || (await page.evaluate<boolean>(listLacks(text)))),
+      `a failed create of "${text}" left ${cards} cards and ${notes} notes, not ${cardsBefore} and ${notesBefore}`,
+    );
     await page.click(VIEWPORT).catch(() => {});
   }
   await takeBack(page, kept); // no step of the failed ones is in the way
@@ -430,9 +438,10 @@ async function painted({ page }: Target): Promise<void> {
   await page.waitFor(PAINTED, 'a painted board');
   await sleep(300);
   const card = await middleOf(page, ONE.at);
-  await newHere(page, { x: card.x - 60, y: card.y });
+  const here = { x: card.x - 60, y: card.y };
+  await newHere(page, here);
   await page.type('F100 painted');
-  await eventually(() => page.count(node('F100 painted')), (n) => n <= 1, (n) => `${n} cards on the painted board`);
+  await inspects(page, 'F100 painted', 'on the painted board');
   const box = await rectOf(page, '.new-note');
   expect(card.x > box.x && card.x < box.x + box.w - 4 && card.y > box.y && card.y < box.y + box.h, `the field is not over the painted card: ${JSON.stringify({ box, card })}`);
   // On the field, over the middle of the painted card.
@@ -450,8 +459,12 @@ async function painted({ page }: Target): Promise<void> {
   await sleep(200);
   expect((await inField(page)) && (await top()) === `${ONE.at.y}px`, `a press in the field took the painted card under it: ${await top()}`);
   await page.press('Escape');
-  await undo(page);
   await noField(page, 'painted');
+  await hoverSays(page, here, 'F100 painted', 'the new card on the painted board');
+  const id = await page.evaluate<string | null>(`document.elementFromPoint(${here.x}, ${here.y})?.closest('.board-node')?.dataset.boardId ?? null`);
+  if (id) made.add(id);
+  await undo(page);
+  await hoverSays(page, here, null, 'the new card undone on the painted board');
 }
 
 export const boardNewNoteFlows: Flow[] = [

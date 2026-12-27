@@ -12,6 +12,7 @@ interface NewNoteTitlesProps {
   notes: readonly NewNote[];
   viewport: Viewport;
   size: { width: number; height: number };
+  font: number;
   nodes: ReadonlyMap<string, BoardNode>;
   placements: readonly ViewPlacement[] | undefined;
   /** The board's element: it gets the focus back from a field closed by a key. */
@@ -33,6 +34,7 @@ interface NewNoteTitleProps {
   stored: boolean;
   viewport: Viewport;
   size: { width: number; height: number };
+  font: number;
   board: RefObject<HTMLDivElement | null>;
   onDone: (held: HeldTitle) => void;
 }
@@ -40,7 +42,7 @@ interface NewNoteTitleProps {
 /** Kept inside the board's edges, whatever of the card is past them. */
 const inside = (at: number, room: number) => Math.max(4, Math.min(at, room - 4));
 
-function NewNoteTitle({ note, node, stored, viewport, size, board, onDone }: NewNoteTitleProps) {
+function NewNoteTitle({ note, node, stored, viewport, size, font, board, onDone }: NewNoteTitleProps) {
   const { held } = note;
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(true);
@@ -109,7 +111,7 @@ function NewNoteTitle({ note, node, stored, viewport, size, board, onDone }: New
   const width = Math.min(CARD_W * Math.max(viewport.k, 1), size.width - 8);
   const height = Math.min(CARD_H * viewport.k, size.height - 8);
   const left = inside(viewport.x + at.x * viewport.k, size.width - width);
-  const top = inside(viewport.y + at.y * viewport.k, size.height - Math.max(height, 40));
+  const top = inside(viewport.y + at.y * viewport.k, size.height - Math.max(height, Math.ceil(18 + 1.25 * font)));
   return (
     <div
       className="new-note"
@@ -122,7 +124,7 @@ function NewNoteTitle({ note, node, stored, viewport, size, board, onDone }: New
       {open ? (
         <input ref={input} aria-label="Title" placeholder="Title (optional)" defaultValue={held.value} onChange={(event) => held.type(event.target.value)} onKeyDown={onKeyDown} onBlur={onBlur} />
       ) : (
-        <div className="card-title">{held.value || 'Untitled'}</div>
+        <div className="card-title">{held.value.trim() || 'Untitled'}</div>
       )}
     </div>
   );

@@ -1916,6 +1916,7 @@ button:disabled {
 }
 
 .new-note input {
+  display: block;
   width: 100%;
   padding: 0;
   border: 0;
@@ -1924,7 +1925,7 @@ button:disabled {
   color: inherit;
   font: inherit;
   font-weight: 600;
-  line-height: 20px;
+  line-height: 1.25rem;
 }
 
 .canvas-world {
