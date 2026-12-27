@@ -70,6 +70,8 @@ export interface BoardLoop {
   label: string;
   /** Stacking index among the loops on the same node. */
   index: number;
+  /** A link from a card to itself that was made explicitly, so its menu can delete it. */
+  deletable?: true;
 }
 
 export interface Board {
@@ -272,7 +274,7 @@ export function buildBoard({ placements, entities, relations }: BoardInput): Boa
     if (!nodes.has(from) || !nodes.has(to)) continue;
     const label = linkLabel(relation, roles);
     if (from === to) {
-      loops.push({ id: relation.id, relationId: relation.id, nodeId: from, label, index: nextLoop(from) });
+      loops.push({ id: relation.id, relationId: relation.id, nodeId: from, label, index: nextLoop(from), ...(relation.linkOrigin !== 'inline' && { deletable: true }) });
       continue;
     }
     edges.push({

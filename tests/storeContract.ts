@@ -383,6 +383,18 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect((await store.listEntities()).map((e) => e.id)).toEqual([id]);
       });
 
+      test('deleteEntity with slots refuses a relation that has another number of them', async () => {
+        const store = await newStore();
+        const [a, b, c] = [await addEntity(store, 'a'), await addEntity(store, 'b'), await addEntity(store, 'c')];
+        const link = await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] });
+        const hub = await store.createRelation({ roles: [a, b, c].map((targetId) => ({ targetId, roleName: 'member' })) });
+
+        await expect(store.deleteEntity(hub.id, { slots: 2 })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(hub.id))!.deletedAt).toBeNull();
+        await store.deleteEntity(link.id, { slots: 2 });
+        expect((await store.getEntity(link.id))!.deletedAt).toBeNumber();
+      });
+
       test('changing an entity kind is rejected', async () => {
         const store = await newStore();
         const id = await addEntity(store, 'Block');

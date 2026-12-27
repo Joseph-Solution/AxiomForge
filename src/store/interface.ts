@@ -180,6 +180,11 @@ export interface StateCheck {
   expect?: 'active' | 'deleted';
 }
 
+export interface DeleteEntityOptions extends StateCheck {
+  /** StateChangedError unless the relation has this many slots. */
+  slots?: number;
+}
+
 /** A StateCheck failed: these ids are not as the undo or redo expects (or are gone). Nothing was written. */
 export class StateChangedError extends Error {
   readonly ids: readonly string[];
@@ -580,7 +585,7 @@ export interface IGraphStore {
    */
   relocateBlocks(input: RelocateBlocksInput): Promise<{ place: BlockPlace }>;
   /** Soft delete with auto-delete cascade. With `expect`, see StateCheck. */
-  deleteEntity(id: string, options?: StateCheck): Promise<void>;
+  deleteEntity(id: string, options?: DeleteEntityOptions): Promise<void>;
   /**
    * deleteEntity for many, in one atomic write: each can be restored from the Trash on its own. With
    * `folders`, they are deleted too (deleteFolders), and what that moved is returned.

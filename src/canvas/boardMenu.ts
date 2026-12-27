@@ -6,7 +6,7 @@ import type { Board, BoardEdge, BoardLoop, BoardNode } from './board';
 
 export type NodeAction = 'open' | 'inspect' | 'link-to' | 'show-hidden' | 'default-size' | 'remove' | 'delete';
 export type GroupAction = 'remove' | 'clear';
-export type LineAction = 'inspect' | 'open' | 'expand';
+export type LineAction = 'inspect' | 'open' | 'expand' | 'delete';
 export type SpaceAction = 'new' | 'add' | 'fit' | 'reset-zoom';
 
 /** A card or a hub. */
@@ -31,13 +31,17 @@ export function groupMenu(count: number): Array<MenuItem<GroupAction>> {
   ];
 }
 
-/** A line's or a loop's label: the relation it stands for. `expandable`: it can be a hub card instead. */
-export function lineMenu(expandable: boolean): Array<MenuItem<LineAction>> {
+/**
+ * A line's or a loop's label: the relation it stands for. `expandable`: it can be a hub card instead.
+ * `deletable`: a link made explicitly; one that lives in a text is removed in the Inspector, a hub's line not at all.
+ */
+export function lineMenu(expandable: boolean, deletable = expandable): Array<MenuItem<LineAction>> {
   const items: Array<MenuItem<LineAction>> = [
     { action: 'inspect', label: 'Show in the Inspector' },
     { action: 'open', label: 'Open' },
   ];
   if (expandable) items.push({ action: 'expand', label: 'Show as a hub card', separated: true });
+  if (deletable) items.push({ action: 'delete', label: 'Delete the link', danger: true, separated: true });
   return items;
 }
 

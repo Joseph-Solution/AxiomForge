@@ -371,7 +371,7 @@ export default function App() {
               focusId={focusId}
               onSelect={(id) => void select(id)}
               onOpen={(id) => void openInEditor(id)}
-              onDelete={(entity) => void remove(entity)}
+              onDelete={(entity, slots) => void remove(entity, slots)}
               onError={reportError}
               onUndoable={offerUndo}
               onNewNote={(card) => create('note', null, card)}

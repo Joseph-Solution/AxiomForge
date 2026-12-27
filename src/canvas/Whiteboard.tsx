@@ -13,6 +13,7 @@ import { graphStore } from '../store';
 import type { DrawLink, NewCard } from '../app/useEntityActions';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
+import { relationName } from '../inspector/connections';
 import { UserNotice } from '../ui/notice';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
@@ -52,7 +53,7 @@ interface WhiteboardProps {
   /** Card double-click. */
   onOpen: (id: string) => void;
   /** Delete from a card's menu: to the Trash, as in the list. */
-  onDelete: (entity: { id: string; name: string }) => void;
+  onDelete: (entity: { id: string; name: string }, slots?: number) => void;
   onError: (error: unknown) => void;
   onUndoable: RecordUndo;
   /** "New note here": makes the note with its card, and selects it (useEntityActions). */
@@ -411,9 +412,17 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     else if (action === 'default-size') resize(node, {});
     else onDelete({ id: node.id, name: node.label });
   };
+  const deleteLink = (id: string) => {
+    const found = data?.relations.find((r) => r.relation.id === id);
+    if (!found) return;
+    endGroup(); // the Delete key must find nothing to act on
+    viewportRef.current?.focus({ preventScroll: true }); // the line goes: Ctrl+Z is the board's
+    onDelete({ id, name: relationName(found.relation, found.roles) }, 2); // 2: not if it is a hub by now
+  };
   const onLineAction = (line: BoardEdge | BoardLoop, action: LineAction) => {
     if (action === 'open') onOpen(line.relationId);
     else if (action === 'inspect') onSelect(line.relationId);
+    else if (action === 'delete') deleteLink(line.relationId);
     else if ('from' in line) expand(line, edgeGeometry(nodesById.get(line.from)!, nodesById.get(line.to)!, line.bend).mid);
   };
   const onSpaceAction = (action: SpaceAction) => {
@@ -528,7 +537,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.edge.label || 'the link'}`} items={lineMenu(subject.edge.expandable)} onPick={(action) => onLineAction(subject.edge, action)} />
       )}
       {menu && subject?.kind === 'loop' && (
-        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
+        <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false, subject.loop.deletable)} onPick={(action) => onLineAction(subject.loop, action)} />
       )}
       {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
       {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={(link) => { endGroup(); isGrouped.current = false; onLink({ ...link, keeps: () => !isGrouped.current }); }} />}
