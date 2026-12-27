@@ -554,7 +554,7 @@ export const contextMenusFlows: Flow[] = [
         })()`);
       const SPACE = 'New note here|Add the selected note here|Fit|Zoom to 100%';
       await boardMenu(await bare(), SPACE, 'the board');
-      expect(await page.evaluate<boolean>(`document.querySelector('${MENU} button').disabled`), 'a note already on the board can be added');
+      expect(await page.evaluate<boolean>(`document.querySelectorAll('${MENU} button')[1].disabled`), 'a note already on the board can be added');
       const k = Number.parseInt(await zoom()) / 100;
       const zoomed = (await card(page, 'E2E Board one'))!;
       await pickItem(page, 'Zoom to 100%');
