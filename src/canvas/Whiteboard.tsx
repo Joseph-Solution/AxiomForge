@@ -262,7 +262,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
   const onNodeKey = (event: KeyboardEvent<HTMLDivElement>, node: BoardNode) => {
     if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter') onSelect(node.id);
+    if (event.key === 'Enter' && !event.repeat) onSelect(node.id);
     else if (event.key === ' ') {
       event.preventDefault();
       if (!event.repeat) toggle(node.id);
@@ -388,6 +388,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   }, [show, loaded, showEntity]);
 
   const newNotes = useNewNotes({ viewId, grouped: members.size > 0, onCreate: onNewNote, onError });
+  const isGrouped = useLatest(members.size > 0);
 
   // ------------------------------------------------------------ right-click menus
   const current = menu && menu.viewport === viewport && (!menu.group || sameIds(menu.group, members));
@@ -537,7 +538,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
       )}
       {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
-      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={onLink} />}
+      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={(link) => { endGroup(); isGrouped.current = false; onLink({ ...link, keeps: () => !isGrouped.current }); }} />}
     </section>
   );
 }

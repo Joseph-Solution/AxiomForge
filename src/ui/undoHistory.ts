@@ -75,18 +75,20 @@ export class UndoHistory {
 
   /**
    * A step the user just took. `done` is its write: record before awaiting it, so a Ctrl+Z pressed
-   * while it runs waits for it. If it fails, the step goes away. Clears what could be redone.
+   * while it runs waits for it. If it fails, the step goes away and what could be redone stays;
+   * once it lands, what could be redone is cleared.
    */
-  record(step: UndoStep, done: Promise<unknown> = Promise.resolve()): void {
-    const entry: Entry = { step, done: done.then(() => true, () => false) };
+  record(step: UndoStep, done?: Promise<unknown>): void {
+    const entry: Entry = { step, done: done ? done.then(() => true, () => false) : Promise.resolve(true) };
     this.undoable.push(entry);
     if (this.undoable.length > this.limit) this.undoable.splice(0, this.undoable.length - this.limit);
-    this.redoable = [];
-    this.generation++;
     this.surprises++;
+    const clearRedo = () => { const had = this.redoable.length > 0; this.redoable = []; this.generation++; return had; };
+    if (!done) clearRedo();
     this.onChange();
+    if (!done) return;
     void entry.done.then((ok) => {
-      if (ok) return;
+      if (ok) { if (this.undoable.includes(entry) && clearRedo()) this.onChange(); return; }
       this.surprises++;
       if (remove(this.undoable, entry)) this.onChange();
     });
@@ -158,6 +160,7 @@ export class UndoHistory {
   }
 
   private async apply(direction: 'undo' | 'redo', pressed: number, only?: UndoStep): Promise<UndoOutcome> {
+    if (direction === 'redo') await this.undoable.at(-1)?.done;
     const entry = (direction === 'undo' ? this.undoable : this.redoable).at(-1);
     if (!entry || (only && entry.step !== only)) return { kind: 'empty' };
     const written = await entry.done;

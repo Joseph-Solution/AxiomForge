@@ -102,6 +102,7 @@ export function MenuFrame({ label, anchor, near, searching = false, role = 'menu
       data-undo="menu"
       style={{ width: MENU_WIDTH, visibility: 'hidden' }}
       onKeyDown={onKeyDown}
+      onMouseDown={searching ? (event) => { if (!(event.target instanceof HTMLInputElement)) event.preventDefault(); } : undefined}
       onContextMenu={(event) => event.preventDefault()} // never the system's menu over it
       // Focus gone elsewhere (a click outside, Alt+Tab): the menu must not stay open over a page
       // that takes keys again.

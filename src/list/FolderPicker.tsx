@@ -45,7 +45,7 @@ export function FolderPicker({ target, folders, onPick, onCancel }: FolderPicker
   }, [onCancel]);
 
   return (
-    <div className="folder-picker" role="dialog" aria-label="Move to folder" ref={panel}>
+    <div className="folder-picker" role="dialog" aria-label="Move to folder" ref={panel} onMouseDown={(e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
       <div className="folder-picker-title">Move “{name}” to…</div>
       <ChoicePicker
         idPrefix="folder-picker"

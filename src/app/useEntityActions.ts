@@ -33,6 +33,8 @@ export interface DrawLink {
   targetId: string;
   sourceName: string;
   targetName: string;
+  /** Whether it is still to be selected (e.g. no card group was made meanwhile). */
+  keeps?: () => boolean;
 }
 
 interface EntityActionsOptions {
@@ -197,9 +199,10 @@ export function useEntityActions(options: EntityActionsOptions) {
   );
 
   const linkCards = useCallback(
-    async ({ viewId, sourceId, targetId, sourceName, targetName }: DrawLink) => {
+    async ({ viewId, sourceId, targetId, sourceName, targetName, keeps }: DrawLink) => {
       const id = newId();
-      const stillAsked = intent.select(id);
+      const asked = intent.select(id);
+      const stillAsked = () => asked() && (!keeps || keeps());
       const existed = new Error('Already linked');
       const write = graphStore.createDrawnLink({ id, viewId, sourceId, targetId });
       const created = write.then((r) => {

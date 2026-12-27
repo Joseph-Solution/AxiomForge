@@ -1121,6 +1121,30 @@ export function describeStoreContract(harness: StoreHarness): void {
         // Exact newest-first order preserved without sorting.
         expect(pagedAll.filter((s) => s.folderId === folder.id).map((s) => s.id)).toEqual([...keptNotes].reverse());
         expect((await store.listSummaries({ kind: 'relation' })).filter((s) => s.folderId === folder.id)).toHaveLength(1010);
+
+        // Sparse candidates against many roles (1 candidate vs 72 roles: 1 * 60 <= 72) covers IndexedDB's indexed branch.
+        const sparse = await newStore();
+        const sA = await addEntity(sparse, '', { title: 'Sparse A' });
+        const sB = await addEntity(sparse, '', { title: 'Sparse B' });
+        const sparseEntities: typeof importEntities = [
+          { id: 'sparse-bare', kind: 'relation', content: '', props: {}, createdAt: 100, updatedAt: 100, folderId: '' },
+        ];
+        const sparseRoles: typeof importRoles = [
+          { relationId: 'sparse-bare', targetId: sA, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+          { relationId: 'sparse-bare', targetId: sB, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+        ];
+        for (let i = 0; i < 35; i++) {
+          const rid = `sparse-titled-${i}`;
+          sparseEntities.push({ id: rid, kind: 'relation', title: `Titled ${i}`, content: '', props: {}, createdAt: 10 + i, updatedAt: 10 + i, folderId: '' });
+          sparseRoles.push(
+            { relationId: rid, targetId: sA, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+            { relationId: rid, targetId: sB, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+          );
+        }
+        await sparse.importEntities({ entities: sparseEntities, roles: sparseRoles });
+        const sparseAll = (await sparse.listSummaries({ skipBareLinks: true })).map((s) => s.id);
+        expect(sparseAll).not.toContain('sparse-bare');
+        expect(sparseAll).toHaveLength(37); // sA, sB, and 35 titled relations
       });
 
       test('a write that fails changes no summary', async () => {
@@ -6152,11 +6176,18 @@ export function describeStoreContract(harness: StoreHarness): void {
         // Equal cases that must write nothing and return the existing link:
         // a) Unnamed explicit link
         const beforeDup = graphOf(await store.exportGraph());
+        const [beforeRel] = await store.getRelations(['fresh']);
+        await new Promise((r) => setTimeout(r, 2));
         await settle();
         const announced: string[][] = [];
         const stop = store.subscribe((ids) => announced.push([...ids]));
         const dup1 = await store.createDrawnLink({ id: 'dup-1', viewId: view.id, sourceId: a.id, targetId: b.id });
         expect(dup1).toEqual({ relation: created.relation, created: false });
+        expect(graphOf(await store.exportGraph())).toEqual(beforeDup);
+        const [afterRel] = await store.getRelations(['fresh']);
+        expect(afterRel?.relation.updatedAt).toBe(beforeRel?.relation.updatedAt);
+        expect(afterRel?.relation.title).toBe(beforeRel?.relation.title);
+        expect(afterRel?.roles).toEqual(beforeRel?.roles);
 
         // b) Hidden only on ANOTHER board still counts as equal on this board
         await store.savePlacement({ viewId: otherView.id, entityId: 'fresh', x: 0, y: 0, styleJson: '{"hidden":true}' });
@@ -6167,12 +6198,18 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect(onOther.created).toBe(false);
         expect(onOther.relation.id).toBe('hid');
 
-        // c) Titled / expanded explicit link still counts as equal
+        // c) Titled / expanded explicit link still counts as equal and stays unchanged
         await store.patchEntity('fresh', { title: 'Named' });
         await store.savePlacement({ viewId: view.id, entityId: 'fresh', x: 10, y: 20, styleJson: '{}' });
+        const [titledBefore] = await store.getRelations(['fresh']);
+        await new Promise((r) => setTimeout(r, 2));
         const dupTitled = await store.createDrawnLink({ id: 'dup-titled', viewId: view.id, sourceId: a.id, targetId: b.id });
         expect(dupTitled.created).toBe(false);
         expect(dupTitled.relation.id).toBe('fresh');
+        const [titledAfter] = await store.getRelations(['fresh']);
+        expect(titledAfter?.relation.updatedAt).toBe(titledBefore?.relation.updatedAt);
+        expect(titledAfter?.relation.title).toBe('Named');
+        expect(titledAfter?.roles).toEqual(titledBefore?.roles);
 
         // d) Inline [[ ]] link counts as equal
         const d = await store.createNote({ title: 'D' });

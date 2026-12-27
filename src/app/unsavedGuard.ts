@@ -12,9 +12,8 @@ export function guardUnsavedEdits(onError: (error: unknown) => void, target: Win
     // Refreshing or closing the page starts every pending save as early as possible (best effort for
     // bodies; titles are already saved per keystroke). See saveScheduler.ts.
     flushSavesOnPageExit(target),
-    // In the desktop app, closing the window waits for pending saves (and edits made meanwhile),
-    // the view settings changed last, and every queued graph write.
-    flushSavesOnWindowClose(onError, () => Promise.all([viewSettings.flush(), graphStore.flushWrites()]).then(() => {})),
+    // In the desktop app, closing the window waits for view settings, pending saves (and edits made meanwhile), and then every queued graph write.
+    flushSavesOnWindowClose(onError, () => viewSettings.flush(), () => graphStore.flushWrites()),
     // A pan or a view switch just before a refresh: its setting is written as the page goes.
     viewSettings.flushOnPageExit(target),
   ];
