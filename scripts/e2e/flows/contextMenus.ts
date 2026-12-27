@@ -517,7 +517,7 @@ export const contextMenusFlows: Flow[] = [
         expect(offered === items, `${what} offers ${offered}`);
       };
       const menuOf = async (name: string, items: string) => boardMenu((await holdOf(page, name)).grip, items, `the card “${name}”`);
-      const CARD = 'Open|Show in the Inspector|Remove from the board|Delete the note';
+      const CARD = 'Open|Show in the Inspector|Link to…|Remove from the board|Delete the note';
 
       // A card: only asked about. Esc leaves the focus on it, and the Menu key asks again.
       await menuOf('E2E Board one', CARD);

@@ -1015,6 +1015,19 @@
   color: var(--text-muted);
 }
 
+.link-picker-choices {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.link-picker-hint {
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.75rem;
+}
+
 .block-menu-count {
   padding: 4px 8px;
   font-size: 0.8rem;

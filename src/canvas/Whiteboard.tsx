@@ -10,7 +10,7 @@ import type { Entity, ViewPlacement } from '../core/types';
 import { cancelDrag } from '../ui/cancelDrag';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
-import type { NewCard } from '../app/useEntityActions';
+import type { DrawLink, NewCard } from '../app/useEntityActions';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
 import { UserNotice } from '../ui/notice';
@@ -21,6 +21,7 @@ import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes,
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
+import { LinkPicker, type LinkPickState } from './LinkPicker';
 import { NewNoteTitles } from './NewNoteTitle';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, holdAll, shownPlaces, shownSizes, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
@@ -56,6 +57,8 @@ interface WhiteboardProps {
   onUndoable: RecordUndo;
   /** "New note here": makes the note with its card, and selects it (useEntityActions). */
   onNewNote: (card: NewCard) => Promise<boolean>;
+  /** "Link to…": creates or selects a drawn link between two note cards. */
+  onLink: (link: DrawLink) => void;
   /** To bring into the middle, once the board is loaded; added if it isn't on it. */
   show: ShowRequest | null;
   /** Raised by each ordinary selection, which ends the group (selection.ts). */
@@ -80,7 +83,7 @@ const removes = (key: string) => key === 'Delete' || key === 'Backspace';
 
 const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
 
-export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, onNewNote, show, picks, onGroup }: WhiteboardProps) {
+export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, onNewNote, onLink, show, picks, onGroup }: WhiteboardProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   /** Several cards selected together (selection.ts), made at one `picks`: an ordinary selection since ends it. */
   const [group, setGroup] = useState({ at: picks, ids: NO_GROUP });
@@ -97,6 +100,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** The right button has called a drag off: its press opens no menu. */
   const rightSpent = useRef(false);
   const [menu, setMenu] = useState<BoardMenu | null>(null);
+  const [linkPick, setLinkPick] = useState<LinkPickState | null>(null);
+  const closeLinkPick = useCallback(() => setLinkPick(null), []);
 
   // Fresh data has what had landed. Adjusted during render, so the board never draws a stale position for a frame.
   const [prunedFor, setPrunedFor] = useState(data);
@@ -389,7 +394,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     // A card or the board is being dragged with another button: that goes on, and nothing is asked.
-    if (drag.current || box.current?.moved || event.buttons & ~2) return;
+    if (!board || drag.current || box.current?.moved || event.buttons & ~2) return;
+    setLinkPick(null);
     // The Menu key on the area: the board's menu, for the middle of the view.
     const at = event.button === -1 ? center() : toWorld(event.clientX, event.clientY);
     const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null);
@@ -398,6 +404,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
     if (action === 'open') onOpen(node.id);
     else if (action === 'inspect') onSelect(node.id);
+    else if (action === 'link-to' && menu) setLinkPick({ sourceId: node.id, anchor: menu.opening.anchor, viewport });
     else if (action === 'show-hidden') showHidden(node);
     else if (action === 'remove') removeFromBoard([node]);
     else if (action === 'default-size') resize(node, {});
@@ -523,6 +530,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
       )}
       {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
+      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={onLink} />}
     </section>
   );
 }

@@ -3,11 +3,14 @@
 // StorageBackend (IndexedDB in the browser, Rust/SQLite in Tauri). Implements
 // docs/architecture/store-api.md and lifecycle-rules.md (pure rules in ./lifecycle.ts).
 
+import { isDirectedWholeLink, isHiddenPlacement } from '../core/bareLink';
 import { newId } from '../core/id';
 import type { BlockPlace } from '../core/blockMove';
 import { extractPlainText } from '../core/tiptap';
 import {
   EMPTY_JSON,
+  ROLE_SOURCE,
+  ROLE_TARGET,
   type Entity,
   type EntityPatch,
   type EntitySummary,
@@ -28,10 +31,12 @@ import {
   StateChangedError,
   type BoardContents,
   type CreateBinaryLinkOptions,
+  type CreateDrawnLinkInput,
   type CreateFolderInput,
   type CreateNoteInput,
   type CreateRelationInput,
   type DeleteEntitiesOptions,
+  type DrawnLinkResult,
   type EntityRelationsResult,
   type FolderMove,
   type FolderMoved,
@@ -51,6 +56,7 @@ import {
   type RemovedLink,
   type RenameFolderOptions,
   type RestoreEntitiesOptions,
+  type RestoreEntityOptions,
   type RoleCheck,
   type RolePatch,
   type RoleWithTarget,
@@ -161,6 +167,13 @@ export class GraphStore implements IGraphStore {
 
   close(): void {
     this.backend.close();
+  }
+
+  async flushWrites(): Promise<void> {
+    for (let pending = this.writeQueue; ; pending = this.writeQueue) {
+      await pending;
+      if (this.writeQueue === pending) return;
+    }
   }
 
   /**
@@ -468,14 +481,15 @@ export class GraphStore implements IGraphStore {
     });
   }
 
-  async restoreEntity(id: string, options: StateCheck = {}): Promise<void> {
+  async restoreEntity(id: string, options: RestoreEntityOptions = {}): Promise<void> {
     await this.restoreEntities([id], options);
   }
 
-  async restoreEntities(ids: readonly string[], { folders = [], moved = [], ...options }: RestoreEntitiesOptions = {}): Promise<void> {
+  async restoreEntities(ids: readonly string[], { folders = [], moved = [], active, ...options }: RestoreEntitiesOptions = {}): Promise<void> {
     await this.write(async (tx) => {
       const now = () => this.now();
       await checkState(tx, ids, options);
+      if (active?.length) await checkState(tx, active, { expect: 'active' });
       await bringBackFolders(tx, now, folders, moved);
       for (const id of ids) await restoreCascade(tx, now, id);
     });
@@ -549,6 +563,34 @@ export class GraphStore implements IGraphStore {
         }),
       );
       return toEntity(row);
+    });
+  }
+
+  async createDrawnLink({ id = newId(), viewId, sourceId, targetId }: CreateDrawnLinkInput): Promise<DrawnLinkResult> {
+    return this.write(async (tx) => {
+      if (sourceId === targetId) throw new StateChangedError([sourceId]);
+      const [existing, source, target] = await tx.getEntities([id, sourceId, targetId]);
+      if (existing) throw new StateChangedError([id]);
+      const bad = [sourceId, targetId].filter((_, i) => { const r = i === 0 ? source : target; return !r || !isActive(r) || r.kind !== 'note'; });
+      if (bad.length > 0) throw new StateChangedError(bad);
+      const srcRels = new Set((await tx.queryRoles({ targetId: sourceId })).filter((r) => r.roleName === ROLE_SOURCE && !r.targetBlockId).map((r) => r.relationId));
+      const cands = [...new Set((await tx.queryRoles({ targetId: targetId })).filter((r) => r.roleName === ROLE_TARGET && !r.targetBlockId && srcRels.has(r.relationId)).map((r) => r.relationId))];
+      if (cands.length > 0) {
+        const [rows, places] = [await tx.getEntities(cands), await tx.getPlacements(viewId, cands)];
+        const live = rows.filter((r, i): r is EntityRow => !!r && r.kind === 'relation' && isActive(r) && !(places[i] && isHiddenPlacement(places[i]))).sort(newestFirst);
+        for (const rel of live) {
+          if (isDirectedWholeLink(await rolesOf(tx, rel.id), sourceId, targetId)) return { relation: toEntity(rel), created: false };
+        }
+      }
+      const now = this.now();
+      const row: EntityRow = {
+        id, kind: 'relation', parentId: null, content: '', props: {}, linkOrigin: 'explicit',
+        createdAt: now, updatedAt: now, deletedAt: null, deleteCause: null, hostId: null, plainText: '',
+      };
+      tx.putEntity(row);
+      tx.putRole({ id: newId(), relationId: id, targetId: sourceId, targetBlockId: null, roleName: ROLE_SOURCE, sortOrder: 0 });
+      tx.putRole({ id: newId(), relationId: id, targetId: targetId, targetBlockId: null, roleName: ROLE_TARGET, sortOrder: 1 });
+      return { relation: toEntity(row), created: true };
     });
   }
 
