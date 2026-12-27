@@ -13,6 +13,7 @@ import {
   eventually,
   expect,
   focusBodyEnd,
+  holdRead,
   listHas,
   listLacks,
   listNames,
@@ -782,6 +783,120 @@ export const linksAndInspectorFlows: Flow[] = [
       await eventually(() => valueOf(EDITOR), (text) => text.endsWith(' five six'), (text) => `the note reads “${text}” after a reload`);
       await selectNote(page, 'late more still');
       await eventually(() => valueOf(EDITOR), (text) => text === 'inside', (text) => `the link’s notes read “${text}” after a reload`);
+    },
+  },
+  {
+    id: 'F94',
+    name: 'Clicks in quick succession open the last one clicked, also when an earlier read answers last: a row, a link and + Note',
+    platforms: BOTH,
+    async run({ page, platform }) {
+      const [FROM, SLOW, LAST, GONE] = ['E2E Click from', 'E2E Click slow', 'E2E Click last', 'E2E Click gone'];
+      await newNote(page, GONE, 'gone');
+      await newNote(page, SLOW, 'slow');
+      await newNote(page, LAST, 'last');
+      await newNote(page, FROM, 'from');
+      await focusBodyEnd(page);
+      await page.type(` [[${SLOW}`);
+      await pickSuggestion(page, SLOW);
+      await sleep(SAVE_MS);
+
+      const textOf = (selector: string) => page.evaluate<string>(`((e) => e?.value ?? e?.textContent.trim() ?? '')(document.querySelector('${selector}'))`);
+      const clickRow = async (name: string) => page.clickAt(await rowCenter(page, name));
+      /** The editor, the list and the Inspector are all on `title`. */
+      const showing = async (title: string, when: string, name = title || 'Untitled Note') => {
+        const now = [await textOf('.editor-pane .title-input'), await textOf('.entity-list .item-row.selected .entity-name'), await textOf('.inspected-name')];
+        const expected = [title, name, name];
+        expect(JSON.stringify(now) === JSON.stringify(expected), `${when}: editor, list and Inspector show ${JSON.stringify(now)}, not “${title}”`);
+      };
+      /** `first` asks for a note, its read held back; `then` asks for another, and once that is open the read arrives. */
+      const overtaken = async (first: () => Promise<void>, then: () => Promise<void>, title: string, fail = false) => {
+        await sleep(SAVE_MS);
+        const letGo = await holdRead(page, platform);
+        await first();
+        await page.waitFor('window.e2eReadHeld', 'the first read held back');
+        await then();
+        await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === ${JSON.stringify(title)}`, `“${title}” open while the first read is held`);
+        await letGo(fail);
+        await sleep(SAVE_MS);
+      };
+      /** Typing at once goes into what was asked for last. */
+      const typingGoesInto = async (title: string, text: string, name?: string) => {
+        await focusBodyEnd(page);
+        await page.type(text);
+        await sleep(SAVE_MS);
+        await showing(title, `after typing “${text}”`, name);
+      };
+
+      // A row, then another. What was typed just before is saved as usual.
+      await focusBodyEnd(page);
+      await page.type(' kept');
+      await overtaken(() => clickRow(SLOW), () => clickRow(LAST), LAST);
+      await showing(LAST, 'a row, then another row');
+      await typingGoesInto(LAST, ' one');
+
+      // A link in a note, followed, then a row.
+      await selectNote(page, FROM);
+      await overtaken(() => page.click(`${EDITOR} .relation-chip`, SLOW, { modifiers: CTRL }), () => clickRow(LAST), LAST);
+      await showing(LAST, 'a link followed, then a row');
+      await typingGoesInto(LAST, ' two');
+
+      // A row, then + Note, which opens a note by another way than the others.
+      await overtaken(() => clickRow(SLOW), () => page.click('button', '+ Note'), '');
+      await showing('', 'a row, then + Note');
+      await typingGoesInto('', 'three', 'three'); // an untitled note is named after its first line
+
+      // Show on the whiteboard, whose read then fails, then a row: no error for a note no one waits for.
+      await selectNote(page, FROM);
+      const showSlow = async () => {
+        await rightClickAt(page, await rowCenter(page, SLOW));
+        await pickItem(page, 'Show on the whiteboard');
+      };
+      await overtaken(showSlow, () => clickRow(LAST), LAST, true);
+      await showing(LAST, 'Show on the whiteboard, then a row');
+      expect(!(await page.count('.toast-error')), `an error for the overtaken note: ${await textOf('.toast-error')}`);
+
+      // + Note, its read held back, then a row.
+      await selectNote(page, FROM);
+      await overtaken(() => page.click('button', '+ Note'), () => clickRow(LAST), LAST);
+      await showing(LAST, '+ Note, then a row');
+
+      // A row, then the same note is deleted while its read waits: it stays deleted.
+      const deleteGone = async () => {
+        await rightClickAt(page, await rowCenter(page, GONE));
+        await pickItem(page, 'Delete');
+        await page.waitFor(listLacks(GONE), `"${GONE}" gone from the list`);
+      };
+      await overtaken(() => clickRow(GONE), deleteGone, LAST);
+      await showing(LAST, 'a row, then that note deleted');
+
+      // A read that fails: nothing changes, with an error only if the note is still asked for.
+      await overtaken(() => clickRow(SLOW), () => clickRow(LAST), LAST, true);
+      expect(!(await page.count('.toast-error')), `an error for the overtaken row: ${await textOf('.toast-error')}`);
+      // The app logs the error it shows: that one line is expected.
+      await page.evaluate(`(() => { const { error } = console; console.error = () => void (console.error = error); })()`);
+      const fail = await holdRead(page, platform);
+      await clickRow(SLOW);
+      await page.waitFor('window.e2eReadHeld', 'the row’s read held back');
+      await fail(true);
+      await page.waitFor(`!!document.querySelector('.toast-error')`, 'the error of the read that failed');
+      await showing(LAST, 'a row whose read failed');
+      await page.click('.toast-error button', 'Dismiss');
+
+      // Show on the whiteboard, then typing in the open note: the view stays, and the note.
+      await selectNote(page, FROM);
+      await overtaken(showSlow, () => typingGoesInto(FROM, ' more'), FROM);
+      await showing(FROM, 'Show on the whiteboard, then typing');
+      expect(!(await page.count('.canvas-pane')), 'the whiteboard came up over the note being typed in');
+
+      await reload(page);
+      await showEditor(page);
+      const saved = async (title: string, ending: string) => {
+        await selectNote(page, title);
+        await eventually(() => textOf(EDITOR), (text) => text.endsWith(ending), (text) => `“${title}” reads “${text}” after a reload, not ending in “${ending}”`);
+      };
+      await saved(FROM, 'kept more');
+      await saved(SLOW, 'slow');
+      await saved(LAST, 'last one two');
     },
   },
 ];

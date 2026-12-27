@@ -80,10 +80,14 @@ export default function App() {
     setFocusId(null);
     setToShow(null);
   }, []);
-  const clearSelected = useCallback(() => setSelectedEntity(null), [setSelectedEntity]);
 
-  // A switch happens only if it still stands after its save and read: typing keeps the view.
+  // A switch or an opening happens only if it still stands after its save and read: the last one asked
+  // for wins, and typing keeps the view.
   const [intent] = useState(() => new SwitchIntent());
+  const clearSelected = useCallback(() => {
+    intent.gone();
+    setSelectedEntity(null);
+  }, [intent, setSelectedEntity]);
 
   const { error, toast, reportError, showToast, clearToast, clearError } = useNotifications();
   const { openFolders, setFolderOpen, loadOpenFolders } = useOpenFolders();
@@ -135,6 +139,7 @@ export default function App() {
   });
 
   const { create, remove, pin, restore, purge } = useEntityActions({
+    intent,
     pendingSaved,
     history,
     offerUndo,
@@ -212,18 +217,24 @@ export default function App() {
     };
   }, [ready, listSearch, refresh, reportError]);
 
-  /** Select an entity; false if pending edits couldn't be saved first (nothing changes then). */
+  /** Select an entity; false if it was overtaken, or pending edits couldn't be saved first (nothing changes then). */
   const select = useCallback(
-    async (id: string, stillAsked: () => boolean = () => true) => {
+    async (id: string, stillAsked = intent.select(id)) => {
       if (!(await pendingSaved())) return false;
-      const entity = await graphStore.getEntity(id);
+      let entity: Entity | null;
+      try {
+        entity = await graphStore.getEntity(id);
+      } catch (e) {
+        if (stillAsked()) reportError(e);
+        return false;
+      }
       if (!stillAsked()) return false;
       setJustCreatedId(null);
       setReveal(null); // a block shown earlier is not shown again when its note is opened later
       setSelectedEntity(entity);
       return true;
     },
-    [pendingSaved, setSelectedEntity],
+    [intent, pendingSaved, reportError, setSelectedEntity],
   );
 
   const switchView = useCallback(
@@ -244,7 +255,7 @@ export default function App() {
   /** Open an entity in the editor; with a block, show that block (a block link). */
   const openInEditor = useCallback(
     async (id: string, blockId?: string | null) => {
-      // Off once something newer is asked for, or this note is typed in in the Inspector.
+      // Off once something newer is asked for, a selection too, or this note is typed in in the Inspector.
       if (!(await select(id, intent.ask(id)))) return;
       setCenterView('editor');
       if (blockId) setReveal({ entityId: id, blockId, nonce: ++revealCount.current });
@@ -255,7 +266,9 @@ export default function App() {
   /** Select it and show it on the whiteboard, which adds it if it isn't there (Whiteboard.tsx). */
   const showOnBoard = useCallback(
     async ({ id, kind, name }: EntitySummary) => {
-      const stillAsked = intent.ask();
+      // It asks for the entity and for the view: typing in the open note calls the view off, and so all of it.
+      const [entityAsked, viewAsked] = [intent.select(id), intent.ask()];
+      const stillAsked = () => entityAsked() && viewAsked();
       try {
         const entity = await graphStore.getEntity(id);
         if (!entity || entity.deletedAt != null) throw new UserNotice(`${quoted(name)} was deleted in another window.`);
@@ -263,7 +276,7 @@ export default function App() {
         setCenterView('whiteboard');
         setToShow({ id, kind, name });
       } catch (e) {
-        reportError(e);
+        if (stillAsked()) reportError(e);
       }
     },
     [intent, reportError, select, setCenterView],
