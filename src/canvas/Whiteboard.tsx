@@ -21,6 +21,7 @@ import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes,
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
+import { LinkLayer, type DrawLine } from './LinkLayer';
 import { LinkPicker, type LinkPickState } from './LinkPicker';
 import { NewNoteTitles } from './NewNoteTitle';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
@@ -204,8 +205,11 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   // ------------------------------------------------------------ nodes: drag, click
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
+  const drawLineRef = useRef<DrawLine | null>(null);
+  const openLinkPick = (sourceId: string, handle: Element) => setLinkPick({ sourceId, anchor: handle.getBoundingClientRect(), viewport });
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
     ...{ viewId, toWorld, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
+    ...{ boardRef: viewportRef, drawLineRef, onLink, onLinkPress: openLinkPick, busy: () => box.current !== null || panning() },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
@@ -432,6 +436,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     nodeMove: onNodeMove,
     nodeUp: onNodeUp,
     nodeKey: onNodeKey,
+    linkFrom: (node, handle) => openLinkPick(node.id, handle),
     remove: (node) => removeFromBoard([node]),
     showHidden,
     expand,
@@ -444,6 +449,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       nodeMove: (event) => handlers.current.nodeMove(event),
       nodeUp: (event, node) => handlers.current.nodeUp(event, node),
       nodeKey: (event, node) => handlers.current.nodeKey(event, node),
+      linkFrom: (node, handle) => handlers.current.linkFrom(node, handle),
       remove: (node) => handlers.current.remove(node),
       showHidden: (hub) => handlers.current.showHidden(hub),
       expand: (edge, at) => handlers.current.expand(edge, at),
@@ -508,6 +514,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         </div>
 
         {boxing.rect && <div className="select-box" style={boxing.rect} />}
+        <LinkLayer drawRef={drawLineRef} nodesById={nodesById} viewport={viewport} />
 
         {board && board.nodes.length === 0 && (
           <div className="canvas-empty muted">
