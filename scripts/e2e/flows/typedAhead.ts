@@ -128,6 +128,14 @@ async function openedElsewhere(target: Target): Promise<void> {
   await whileHeld(target, async (letGo) => {
     await page.click('button', '+ Note');
     await page.type('F101 away');
+    await page.press('Tab');
+    // From the last thing Tab reaches, a further Tab would come to the field, at the end of the page.
+    await page.evaluate(`[...document.querySelectorAll('button, input, select, textarea, summary, [tabindex], a[href], [contenteditable="true"]')]
+      .filter((e) => !e.matches('${FIELD}') && !e.disabled && e.tabIndex >= 0 && e.getClientRects().length).at(-1).focus()`);
+    for (let press = 0; press < 3; press++) {
+      await page.press('Tab');
+      expect(!(await page.evaluate<boolean>(`document.activeElement.matches('${FIELD}')`)), 'Tab came back into the field');
+    }
     await page.clickAt(await rowCenter(page, 'F101 base'));
     await letGo();
   });
@@ -167,6 +175,7 @@ async function unheld({ page }: Target): Promise<void> {
 
 /** The editor's code still on its way, or lost. Browser only: the desktop app reads it from itself. */
 async function editorLoading({ page, platform }: Target): Promise<void> {
+  // Held back writes and requests are both let go by the reload at the end.
   if (platform !== 'browser') return;
   const seen = page.problems.length;
   const chunk = { patterns: [{ urlPattern: '*EntityPane*' }] };
@@ -198,6 +207,17 @@ async function editorLoading({ page, platform }: Target): Promise<void> {
     requestId = await clickAndType('F101 no editor');
     await page.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
     await named(page, 'F101 no editor', 'the editor can’t be loaded');
+
+    // Another note's editor fails to load while a newer one is still being made: its text goes on waiting.
+    requestId = await clickAndType('F101 older');
+    await sleep(500); // it is made and chosen, its editor still on the way
+    const letGo = await holdWrites(page, platform);
+    await page.click('button', '+ Note');
+    await page.type('F101 newer');
+    await page.send('Fetch.failRequest', { requestId, errorReason: 'Failed' });
+    await page.waitFor(`document.body.innerText.includes('Could not load this view.')`, 'the older editor failed');
+    await fieldHasFocus(page, 'Note text', 'another editor failed');
+    await letGo();
   } finally {
     await page.send('Fetch.disable');
     await reload(page);

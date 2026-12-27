@@ -18,10 +18,13 @@ interface Held {
 
 let held: Held | null = null;
 
-/** The text isn't going into its entity. A focus still in the field goes back where it was. */
-export function endTyping(): void {
+/**
+ * The text isn't going into its entity (with `of`: only if it waits for that one). A focus still in the
+ * field goes back where it was.
+ */
+export function endTyping(of?: string): void {
   const h = held;
-  if (!h) return;
+  if (!h || (of && h.entityId !== of)) return;
   held = null;
   h.take = null;
   if (document.activeElement === h.field) h.from?.focus({ preventScroll: true });
@@ -34,6 +37,7 @@ export function holdTyping(kind: Held['kind'], report: Held['report']): (entityI
   endTyping();
   const field = document.createElement('textarea');
   field.className = 'typed-ahead';
+  field.tabIndex = -1; // left with Tab, it is not come back to
   field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none';
   field.setAttribute('aria-label', kind === 'relation' ? 'Relation notes' : 'Note text');
   const h: Held = { field, from: document.activeElement as HTMLElement | null, kind, report, entityId: null, composing: false, take: null };

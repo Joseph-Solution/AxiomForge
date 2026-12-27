@@ -381,7 +381,7 @@ export default function App() {
             />
           </LazyBoundary>
         ) : selected ? (
-          <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={(e) => (reportError(e), endTyping())} onRetry={retryEntityPane}>
+          <LazyBoundary key={selected.id} fallback={LOADING_VIEW} onError={(e) => (reportError(e), endTyping(selected.id))} onRetry={retryEntityPane}>
             <EntityPane
               key={selected.id}
               entity={selected}
