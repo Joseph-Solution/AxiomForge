@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from 'react-dom';
 import { getDisplayName } from '../core/tiptap';
 import type { Entity, ViewPlacement } from '../core/types';
+import { cancelDrag } from '../ui/cancelDrag';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
 import { ContextMenu } from '../ui/ContextMenu';
@@ -147,6 +148,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
    */
   const place = useCallback(
     (changes: PlacementChange[], text: { label: string; what: string }, { toast = false } = {}) => {
+      if (drag.current) cancelDrag(); // a card drag must not write over this, or after it. A box holds no card
       const written = graphStore.setPlacements(viewId!, changes);
       onUndoable(placementStep(graphStore, viewId!, changes, written, text), written, { toast });
       return written.catch((error: unknown) => {
@@ -155,6 +157,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         throw new UserNotice(`A card is no longer on the board, so ${text.what} wasn’t saved.`);
       });
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drag is a ref, declared below: the same one for good
     [viewId, onUndoable],
   );
   /**
@@ -186,7 +189,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp } = useCardDrag({
     ...{ viewId, zoom: viewport.k, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
-    onClick: (id, toggles) => (toggles ? toggle(id) : onSelect(id)),
+    // A plain click ends the group now, not when its selection has been read.
+    onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
 
   // Bubbling: an Escape that calls a drag off or closes a menu never gets here.

@@ -125,6 +125,7 @@ async function moving({ page, platform }: Target): Promise<void> {
   const held = await take(page, A, { x: 20, y: 25 });
   await page.evaluate(`document.querySelector('[aria-label="Remove ${B} from the board"]').click()`);
   await page.waitFor(`!document.querySelector('${node(B)}')`, 'the card taken off mid-drag');
+  await allAt(page, { [A]: again[A] }, 'a change to the board calls the drag off');
   await release(page, held);
   await sleep(SAVE_MS);
   await allAt(page, { [A]: again[A] }, 'the release after a card of the group was taken off');
@@ -193,6 +194,18 @@ async function moving({ page, platform }: Target): Promise<void> {
   await makeGroup(page);
   await click(page, B);
   await plain(page, B, 'a click on a card of the group');
+
+  // And at once: a drag right after the click moves that card alone, though the click may not be read yet.
+  await makeGroup(page);
+  const last = await placesOf(page, CARDS);
+  letGo = await holdWrites(page, platform);
+  try {
+    await click(page, A);
+    await drag(page, A, { x: 0, y: 20 });
+    await movedTogether(page, last, [A], 'a drag right after a click on a card of the group');
+  } finally {
+    await letGo(); // held still, the failure would be hidden by the clean-up that can't finish
+  }
 }
 
 /** On a painted board a moved card is paint again, saved or not: only the one in hand is an element. */
