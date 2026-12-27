@@ -409,7 +409,7 @@ async function failNextMove(page: Page, platform: Platform): Promise<void> {
         if (!taken && request && request.op === 'commit' && request.writes.placements.length > 0) {
           taken = true;
           await gate;
-          return send(url, { ...init, body: JSON.stringify({ request: JSON.stringify({ op: 'e2eRefused' }) }) });
+          return send(url, { ...init, body: JSON.stringify({ request: JSON.stringify({ op: ${JSON.stringify(WRITE_FAILED)} }) }) });
         }
         return send(url, init);
       };

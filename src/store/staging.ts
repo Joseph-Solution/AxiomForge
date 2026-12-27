@@ -396,7 +396,7 @@ export class StagedLayout {
    */
   settlePlacements(landed: StagedPlacements): void {
     const ids = new Set(landed.writes.map((w) => w.entityId));
-    this.keepPlacements((call) => call.viewId !== landed.viewId || call.stamp > landed.stamp || !call.writes.some((w) => ids.has(w.entityId)));
+    this.keepPlacements((call) => call.id !== landed.id && (call.viewId !== landed.viewId || call.stamp > landed.stamp || !call.writes.some((w) => ids.has(w.entityId))));
   }
 
   /** This setting has landed: it goes, unless a newer one, of any window, has taken its place. */

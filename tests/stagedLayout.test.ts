@@ -165,6 +165,13 @@ describe('staged layout', () => {
     ]); // 'older' went whole, its C too: half a call is never written
   });
 
+  test('a call of no cards goes once it has landed, like any other', async () => {
+    const staging = memoryKeyValue();
+    const { store, viewId } = await storeOn(staging);
+    await store.setPlacements(viewId, []);
+    expect([staging.getItem(LAYOUT), staging.getItem(CALLS)]).toEqual([null, null]);
+  });
+
   test('only what is whole is read: each part of a staged move is checked', () => {
     const p = { viewId: 'V', entityId: 'A', x: 1, y: 2, width: null, height: 3, styleJson: '{}' };
     const write = { entityId: 'A', placement: p };
