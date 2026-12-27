@@ -232,7 +232,10 @@ export const whiteboardCoreFlows: Flow[] = [
         await whileLoading(mine, async () => {
           await pressFit(mine);
           await move();
-          moved = await eventually(view, (now) => now !== mine, () => `${what} did not move the loading board`);
+          // A drag's last step renders after the release: read at its first, the rest looked like the Fit.
+          await sleep(SAVE_MS);
+          moved = await view();
+          expect(moved !== mine, `${what} did not move the loading board`);
         });
         await cardsDrawn();
         await sleep(SAVE_MS);
