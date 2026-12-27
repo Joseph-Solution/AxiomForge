@@ -5,13 +5,15 @@
       "name": "axiomforge-dev",
       "runtimeExecutable": "bun",
       "runtimeArgs": ["run", "dev", "--", "--port", "5173", "--strictPort"],
-      "port": 5173
+      "port": 5173,
+      "autoPort": false
     },
     {
       "name": "axiomforge-smoke",
       "runtimeExecutable": "bun",
-      "runtimeArgs": ["run", "dev", "--", "--port", "5174", "--strictPort"],
-      "port": 5174
+      "runtimeArgs": ["run", "dev", "--", "--port", "5374", "--strictPort"],
+      "port": 5374,
+      "autoPort": true
     }
   ]
 }
