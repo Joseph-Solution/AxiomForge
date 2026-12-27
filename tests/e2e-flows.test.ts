@@ -32,7 +32,7 @@ describe('e2e flow dependencies', () => {
   });
 
   test('an unknown id is an error, not an empty run', () => {
-    expect(() => selectFlows(flows, ['F99'])).toThrow('no flow F99');
+    expect(() => selectFlows(flows, ['F9999'])).toThrow('no flow F9999');
   });
 });
 
