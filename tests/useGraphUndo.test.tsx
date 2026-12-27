@@ -224,6 +224,24 @@ describe('a key or a toast button, outside a note', () => {
     expect(log).toEqual(['undo a', 'undo z']);
   });
 
+  test('a toast button clicked while a dead key is still held does not bring the key back', async () => {
+    const { log, step } = world();
+    const app = mount();
+    app.history.record(step('z'));
+    const a = step('a');
+    app.history.record(a);
+    const write = deferred();
+    app.history.record(step('b'), write.promise);
+    press('undo');
+    write.reject(new Error('disk full'));
+    await settle();
+    app.stepInOrder('undo', a);
+    await settle();
+    press('undo', { repeat: true });
+    await settle();
+    expect(log).toEqual(['undo a']);
+  });
+
   test('a held key, and an undo is refused or throws: the rest of the hold does nothing', async () => {
     for (const error of [new StateChangedError(['b']), new Error('database is locked')]) {
       const { log, step } = world();

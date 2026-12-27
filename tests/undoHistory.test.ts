@@ -185,13 +185,13 @@ describe('UndoHistory', () => {
     const history = new UndoHistory();
     history.record(step('a'));
     history.record(step('b'));
-    await history.undo(history.press());
+    await history.undo(history.press(false));
     await history.undo(history.press(true)); // undoing is expected: the hold goes on
     expect(log).toEqual(['undo b', 'undo a']);
     history.record(step('c'));
     expect((await history.undo(history.press(true))).kind).toBe('empty');
     expect((await history.redo(history.press(true))).kind).toBe('empty');
-    expect((await history.undo(history.press())).kind).toBe('done');
+    expect((await history.undo(history.press(false))).kind).toBe('done');
     expect(log).toEqual(['undo b', 'undo a', 'undo c']);
   });
 

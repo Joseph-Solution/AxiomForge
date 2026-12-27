@@ -93,12 +93,14 @@ export class UndoHistory {
   }
 
   /**
-   * Call as Ctrl+Z or Ctrl+Shift+Z is pressed, before anything is awaited: undo() and redo() given the result
-   * do nothing once something unexpected has happened since. A held key's repeats stand for its first press.
+   * Call as a key is pressed or a button clicked, before anything is awaited: undo() and redo() given the
+   * result do nothing once something unexpected has happened since. `repeat` is a key event's (left out for a
+   * button): a held key's repeats stand for its first press.
    */
-  press(repeat = false): number {
-    if (!repeat) this.held = this.surprises;
-    return this.held;
+  press(repeat?: boolean): number {
+    if (repeat) return this.held;
+    if (repeat === false) this.held = this.surprises;
+    return this.surprises;
   }
 
   surprisedSince(pressed: number): boolean {
