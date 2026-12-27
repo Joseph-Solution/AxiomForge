@@ -195,7 +195,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
-    ...{ viewId, zoom: viewport.k, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
+    ...{ viewId, toWorld, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
