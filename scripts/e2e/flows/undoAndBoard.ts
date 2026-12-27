@@ -7,6 +7,7 @@ import {
   BOTH,
   EDITOR,
   SAVE_MS,
+  WRITE_FAILED,
   card,
   cardExpr,
   chipsAre,
@@ -20,8 +21,10 @@ import {
   expectNotice,
   focusBodyEnd,
   holdOf,
+  holdWrites,
   listHas,
   listLacks,
+  listNames,
   newNote,
   openTrash,
   pickSuggestion,
@@ -34,6 +37,7 @@ import {
   waitReady,
   type Flow,
 } from './helpers';
+import { moveTo } from './movedBlocks';
 
 export const undoAndBoardFlows: Flow[] = [
   {
@@ -670,6 +674,85 @@ export const undoAndBoardFlows: Flow[] = [
       await isBack(start);
       await sleep(SAVE_MS);
       await showEditor(page);
+    },
+  },
+  {
+    id: 'F91',
+    name: 'graph undo takes the step asked for: not an older one when that step’s save fails, not a newer one made while it waits, not a second one on a second click of the toast; in a note, a move that fails leaves the typing',
+    platforms: BOTH,
+    async run({ page, platform }) {
+      const [A, B, C, SRC, DEST] = ['E2E Asked A', 'E2E Asked B', 'E2E Asked C', 'E2E Asked from', 'E2E Asked to'];
+      const undo = () => page.press('z', CTRL);
+      /** After a moment, so a second undo would show too: these are in the list, those are not. */
+      const listIs = async (here: string[], gone: string[], what: string) => {
+        await sleep(SAVE_MS);
+        const names = await page.evaluate<string[]>(listNames);
+        const wrong = [...here.filter((name) => !names.includes(name)), ...gone.filter((name) => names.includes(name))];
+        expect(wrong.length === 0, `${what}: ${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} not as expected`);
+      };
+      for (const title of [A, B, C]) await newNote(page, title);
+      await sleep(SAVE_MS);
+      await deleteNote(page, A);
+      await page.waitFor(listLacks(A), 'A deleted');
+
+      // The delete of B is still being written as Ctrl+Z is pressed, and fails: A stays deleted.
+      let letGo = await holdWrites(page, platform);
+      await deleteNote(page, B);
+      await undo();
+      await letGo(true);
+      await expectNotice(page, WRITE_FAILED);
+      await listIs([B, C], [A], 'after Ctrl+Z of a delete that failed');
+      await undo(); // asked again
+      await page.waitFor(listHas(A), 'A back');
+
+      // C is deleted while Ctrl+Z still waits for the delete of B: neither comes back.
+      letGo = await holdWrites(page, platform);
+      await deleteNote(page, B);
+      await undo();
+      await deleteNote(page, C);
+      await letGo();
+      await page.waitFor(listLacks(C), 'B and C deleted');
+      await listIs([A], [B, C], 'after Ctrl+Z, then another delete');
+      // Held down over a slow database, it still goes back step by step.
+      letGo = await holdWrites(page, platform);
+      await undo();
+      await undo();
+      await letGo();
+      await page.waitFor(listHas(B), 'B and C back');
+      await listIs([A, B, C], [], 'after Ctrl+Z twice');
+
+      // The toast’s Undo clicked twice undoes its own step.
+      await deleteNote(page, A);
+      await page.waitFor(listLacks(A), 'A deleted');
+      await deleteNote(page, B);
+      await page.waitFor(`document.querySelector('.toast:not(.toast-error)')?.textContent.includes(${JSON.stringify(B)})`, 'the toast for B');
+      letGo = await holdWrites(page, platform);
+      await page.click('.toast button', 'Undo');
+      await page.click('.toast button', 'Undo');
+      await letGo();
+      await page.waitFor(listHas(B), 'B back');
+      await listIs([B, C], [A], 'after two clicks on Undo');
+
+      // In a note: Ctrl+Z pressed while a move is being written, which fails, undoes nothing typed before.
+      await newNote(page, DEST, 'target');
+      await newNote(page, SRC, 'one');
+      await focusBodyEnd(page);
+      await page.press('Enter');
+      await sleep(600);
+      await page.type('two');
+      await sleep(SAVE_MS);
+      const lines = () => page.evaluate<string>(`[...document.querySelectorAll('${EDITOR} p')].map((p) => p.textContent).join('|')`);
+      await moveTo(page, 'two', DEST, async () => void (letGo = await holdWrites(page, platform)));
+      await page.waitFor(`document.querySelector('${EDITOR}').contentEditable === 'false'`, 'the note held by the move');
+      await undo();
+      await letGo(true);
+      await expectNotice(page, WRITE_FAILED);
+      await sleep(SAVE_MS);
+      expect((await lines()) === 'one|two', `after Ctrl+Z of a move that failed, the note reads ${await lines()}`);
+      await listIs([B, C], [A], 'and no older delete is undone');
+      await focusBodyEnd(page);
+      await undo(); // pressed again, it is the typing’s
+      await eventually(lines, (now) => now !== 'one|two', (now) => `Ctrl+Z pressed again left ${now}`);
     },
   },
 ];

@@ -473,6 +473,51 @@ export async function allowWrites(page: Page): Promise<void> {
   await page.evaluate('window.e2eAllowWrites()');
 }
 
+/**
+ * Holds back the writes asked from now on, as a busy database does (in a browser, the reads too), until the
+ * returned function lets them go. With `refuse`, the first of them then fails with WRITE_FAILED (on the
+ * desktop, each of them); what is asked after that is written again.
+ */
+export async function holdWrites(page: Page, platform: Platform): Promise<(refuse?: boolean) => Promise<void>> {
+  if (platform === 'desktop') {
+    // The store's request as the window sends it: JSON inside JSON.
+    const commit = JSON.stringify('"op":"commit"').slice(1, -1);
+    const unknown = JSON.stringify(`"op":"${WRITE_FAILED}"`).slice(1, -1);
+    await page.evaluate(`(() => {
+      const real = window.fetch.bind(window);
+      let letGo, refused = false, holding = true;
+      const held = new Promise((resolve) => (letGo = resolve));
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.url;
+        if (!holding || !url.endsWith('/store_call') || !init.body.includes(${JSON.stringify(commit)})) return real(input, init);
+        await held;
+        return real(input, refused ? { ...init, body: init.body.replace(${JSON.stringify(commit)}, ${JSON.stringify(unknown)}) } : init);
+      };
+      window.e2eLetGo = (refuse) => { refused = refuse; holding = false; window.fetch = real; letGo(); };
+    })()`);
+  } else {
+    await page.evaluate(`(async () => {
+      const open = indexedDB.open('axiomforge');
+      const db = await new Promise((resolve, reject) => { open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+      const tx = db.transaction([...db.objectStoreNames], 'readwrite');
+      let held = true;
+      window.e2eLetGo = (refuse) => {
+        held = false;
+        if (!refuse) return;
+        const { put, add } = IDBObjectStore.prototype;
+        const once = () => { Object.assign(IDBObjectStore.prototype, { put, add }); throw new Error(${JSON.stringify(WRITE_FAILED)}); };
+        Object.assign(IDBObjectStore.prototype, { put: once, add: once });
+      };
+      await new Promise((resolve) => {
+        const hold = () => { const r = tx.objectStore('entities').count(); r.onsuccess = () => { resolve(); if (held) hold(); }; };
+        hold();
+      });
+      tx.oncomplete = () => db.close();
+    })()`);
+  }
+  return async (refuse = false) => void (await page.evaluate(`window.e2eLetGo(${refuse})`));
+}
+
 export const RENDER_FAILED = 'E2E: the list could not be drawn';
 
 /** A bug in the app, as React sees one: the list throws the next time it is drawn (visibleRows' numbers), which takes the whole app down to the error screen. */
