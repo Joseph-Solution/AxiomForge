@@ -22,6 +22,9 @@ const zoomAround = (v: Viewport, zoom: number, px: number, py: number): Viewport
   return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k };
 };
 
+/** What takes a press for itself: the rest is the empty board. */
+export const ON_A_PIECE = '.board-node, .edge-label, .loop-label';
+
 /** The default whiteboard's id, once its pan and zoom are known, and everything that changes them. `ref`: the element the board is seen through. */
 export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError: (error: unknown) => void, onClick: () => void) {
   const [viewId, setViewId] = useState<string | null>(null);
@@ -133,7 +136,8 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
   const panHandlers = {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0 && event.button !== 1) return;
-      if ((event.target as HTMLElement).closest('.board-node, .edge-label, .loop-label')) return;
+      // One pointer at a time on the empty board.
+      if (pan.current || (event.target as HTMLElement).closest(ON_A_PIECE)) return;
       event.currentTarget.setPointerCapture(event.pointerId);
       pan.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, origin: viewport, moved: false };
     },
@@ -149,10 +153,13 @@ export function useBoardViewport(ref: RefObject<HTMLDivElement | null>, onError:
       pan.current = null;
       if (!p.moved && event.button === 0) onClick(); // a click on the empty board, which is no pan
     },
-    onPointerCancel: (event: PointerEvent<HTMLDivElement>) => {
-      if (pan.current?.pointerId === event.pointerId) pan.current = null;
+    // Cancelled, or a release never seen. (A finger's first capture, on what it touched, is not the board's.)
+    onLostPointerCapture: (event: PointerEvent<HTMLDivElement>) => {
+      if (event.target === event.currentTarget && pan.current?.pointerId === event.pointerId) pan.current = null;
     },
   };
 
-  return { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers };
+  const panning = useCallback(() => pan.current !== null, []);
+
+  return { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers, panning };
 }

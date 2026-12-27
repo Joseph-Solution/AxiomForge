@@ -24,8 +24,10 @@ import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, hold, shownPlaces, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
-import { NO_GROUP, groupOnBoard, outlinedIds, toggled, togglesGroup } from './selection';
+import { NO_GROUP, groupOnBoard, outlinedIds, toggled, togglesGroup, type Selection } from './selection';
+import { ToolSwitch } from './ToolSwitch';
 import { useBoardViewport } from './useBoardViewport';
+import { useBoardTool, useBoxSelect } from './useBoxSelect';
 import type { Viewport } from '../ui/viewState';
 import { drawnArea, visibleBoard } from './visibleBoard';
 
@@ -83,7 +85,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** Several cards selected together (selection.ts), made at one `picks`: an ordinary selection since ends it. */
   const [group, setGroup] = useState({ at: picks, ids: NO_GROUP });
   const endGroup = useCallback(() => setGroup((g) => (g.ids.size > 0 ? { ...g, ids: NO_GROUP } : g)), []);
-  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError, endGroup);
+  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers, panning } = useBoardViewport(viewportRef, onError, endGroup);
   const data = useGraphQuery(viewId, loadDefaultBoard, onError);
   /** What writes have set that the loaded data doesn't have yet (pending.ts). */
   const [pending, setPending] = useState<Pending>(new Map());
@@ -120,6 +122,16 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     onGroup(members.size);
     return () => onGroup(0);
   }, [members.size, onGroup]);
+
+  /** A group, or the one card to select in the ordinary way. */
+  const choose = ({ ids, select }: Selection) => {
+    setGroup({ at: picks, ids });
+    if (select) onSelect(select);
+  };
+  const selectedCard = selected && nodesById.has(selected.id) ? selected.id : null;
+  const [tool, setTool] = useBoardTool();
+  const boxing = useBoxSelect({ tool, nodes: board?.nodes, members, selected: selectedCard, choose, onClick: endGroup, rightSpentRef: rightSpent, outlined, selectedId: selected?.id, focusId, viewport, size, toWorld, panHandlers, panning });
+  const { box, cancel: cancelBox } = boxing;
 
   // Only what is in view, or near it, is drawn (docs/architecture/canvas.md#large-boards).
   const { left, top, right, bottom } = drawnArea(viewport, size ?? { width: 0, height: 0 });
@@ -184,13 +196,14 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
 
   // ------------------------------------------------------------ nodes: drag, click
-  /** Ends the drag in progress with nothing written, so its card is where it was. False if there was none. */
+  /** Ends the drag or the box in progress, with nothing written or selected. False if there was neither. */
   const callOff = useCallback(() => {
-    if (!drag.current) return false;
+    const boxEnded = cancelBox();
+    if (!drag.current) return boxEnded;
     drag.current = null;
     setDragged(null);
     return true;
-  }, []);
+  }, [cancelBox]);
 
   // What else calls a drag off (docs/architecture/canvas.md#calling-a-drag-off).
   useEffect(() => {
@@ -243,11 +256,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   }, [endGroup]);
 
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
-  const toggle = (id: string) => {
-    const { ids, select } = toggled(members, id, selected && nodesById.has(selected.id) ? selected.id : null);
-    setGroup({ at: picks, ids });
-    if (select) onSelect(select);
-  };
+  const toggle = (id: string) => choose(toggled(members, id, selectedCard));
 
   const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
     callOff(); // a second finger on another card
@@ -375,7 +384,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
   // A painted card can come under a pointer that rests, by an undo say, and the browser sends no move for it.
   useLayoutEffect(() => {
-    if (!drag.current) pointAt();
+    if (!drag.current && !box.current) pointAt(); // a box adds no element but itself
     // eslint-disable-next-line react-hooks/exhaustive-deps -- when what is under the pointer can change
   }, [far, drawn, viewport]);
   const onPointerMoved = (event: PointerEvent) => {
@@ -467,7 +476,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     // A card or the board is being dragged with another button: that goes on, and nothing is asked.
-    if (drag.current || event.buttons & ~2) return;
+    if (drag.current || box.current?.moved || event.buttons & ~2) return;
     const at = toWorld(event.clientX, event.clientY);
     const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn ? pieceAt(drawn, at) : null);
     setMenu({ id, at, opening: openingOf(event), viewport });
@@ -522,6 +531,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   return (
     <section className="pane canvas-pane" aria-label="Whiteboard">
       <div className="canvas-toolbar">
+        <ToolSwitch tool={tool} onPick={setTool} />
         <span className="muted small canvas-hint" title={CANVAS_HINT}>
           {CANVAS_HINT}
         </span>
@@ -548,8 +558,9 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
       <div
         ref={viewportRef}
-        className="canvas-viewport"
-        {...panHandlers}
+        tabIndex={-1} // by a press: the focus is then on the board, not on nothing
+        className={`canvas-viewport${tool === 'select' ? ' selecting' : ''}`}
+        {...boxing.handlers}
         onPointerMoveCapture={onPointerMoved}
         onPointerLeave={onPointerLeft}
         onPointerDownCapture={onPointerPressed}
@@ -560,7 +571,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         style={{ backgroundPosition: `${viewport.x}px ${viewport.y}px`, backgroundSize: `${gridSpacing(viewport.k)}px ${gridSpacing(viewport.k)}px` }}
       >
         {far && drawn && size && (
-          <FarLayer drawn={drawn} viewport={viewport} size={size} outlined={outlined} onUnavailable={cannotPaint} />
+          <FarLayer drawn={drawn} viewport={viewport} size={size} outlined={boxing.outlined} onUnavailable={cannotPaint} />
         )}
         <div
           className={`canvas-world${far ? ' far' : ''}`}
@@ -568,8 +579,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           onFocus={onFocus}
           onBlur={() => setFocusedId(null)}
         >
-          {elements && size && <BoardLayer drawn={elements} outlined={outlined} members={members} menuId={menuId} far={far} actions={actions} />}
+          {elements && size && <BoardLayer drawn={elements} outlined={boxing.outlined} members={members} menuId={menuId} far={far} actions={actions} />}
         </div>
+
+        {boxing.rect && <div className="select-box" style={boxing.rect} />}
 
         {board && board.nodes.length === 0 && (
           <div className="canvas-empty muted">
