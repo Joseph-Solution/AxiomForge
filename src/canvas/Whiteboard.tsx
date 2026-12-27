@@ -75,7 +75,7 @@ const loadDefaultBoard = (viewId: string) => loadBoardData(graphStore, viewId);
 
 export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onError, onUndoable, show }: WhiteboardProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, panHandlers } = useBoardViewport(viewportRef, onError);
+  const { viewId, viewport, size, toWorld, center, centerOn, zoomBy, resetZoom, fit, cardsArrived, panHandlers } = useBoardViewport(viewportRef, onError);
   const data = useGraphQuery(viewId, loadDefaultBoard, onError);
   /** Positions not yet confirmed by the store (dragging, or saved and awaiting reload). */
   const [overrides, setOverrides] = useState<ReadonlyMap<string, Override>>(new Map());
@@ -365,6 +365,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   useEffect(() => {
     if (show && loaded) showEntity.current(show);
   }, [show, loaded, showEntity]);
+  // A Fit pressed before the cards were there (nothing, if none was). After the Show above, which wins over it.
+  useEffect(() => {
+    if (board) cardsArrived(board.nodes);
+  });
 
   // ------------------------------------------------------------ right-click menus
   const subject = menu && board && menu.viewport === viewport ? boardMenuSubject(menu.id, board) : null;
@@ -393,7 +397,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
   const onSpaceAction = (action: SpaceAction) => {
     if (action === 'add') addSelected(menu!.at);
-    else if (action === 'fit') fit(board?.nodes ?? []);
+    else if (action === 'fit') fit(board?.nodes);
     else resetZoom();
   };
 
@@ -449,7 +453,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           <button className="ghost small" onClick={() => zoomBy(1.2)} aria-label="Zoom in">
             +
           </button>
-          <button className="ghost small" onClick={() => fit(board?.nodes ?? [])}>
+          <button className="ghost small" onClick={() => fit(board?.nodes)}>
             Fit
           </button>
         </div>

@@ -1,6 +1,7 @@
 // Whiteboard placement, dragging, pan/zoom, edges, and double-click navigation (F16–F20).
 
-import { CTRL, sleep } from '../cdp';
+import { CTRL, sleep, type Page } from '../cdp';
+import type { Platform } from '../targets';
 import {
   BOTH,
   SAVE_MS,
@@ -10,7 +11,11 @@ import {
   dropOnBoard,
   eventually,
   expect,
+  pickItem,
   reload,
+  rightClickAt,
+  rowCenter,
+  showEditor,
   showWhiteboard,
   type Flow,
 } from './helpers';
@@ -148,4 +153,150 @@ export const whiteboardCoreFlows: Flow[] = [
       await page.waitFor(`document.querySelector('.editor-pane .title-input')?.value === 'E2E Alpha'`, 'the editor on E2E Alpha');
     },
   },
+  {
+    id: 'F90',
+    name: 'whiteboard: Fit pressed while the cards are still loading waits for them; a pan, a zoom or Show meanwhile wins over it, and leaving the board drops it',
+    platforms: BOTH,
+    needs: ['F16'],
+    async run({ page, platform }) {
+      const view = () => page.evaluate<string>(`document.querySelector('.canvas-world').style.transform`);
+      const scale = (of: string) => /scale\((.+)\)/.exec(of)![1];
+      const cardsDrawn = () => eventually(() => page.count('.board-node'), (n) => n > 0, () => 'no cards once the board was read');
+      // A view of our own: what a Fit that took the loading board for an empty one would lose.
+      const ownView = async () => {
+        await showWhiteboard(page);
+        await page.click('.zoom-level');
+        await page.click('[aria-label="Zoom out"]');
+        await page.wheel(await page.center('.canvas-viewport'), 120);
+        await sleep(SAVE_MS);
+        return view();
+      };
+      /** Opens the board with its cards held back, runs `check`, then lets them come. `mine`: the view it opens with. */
+      const whileLoading = async (mine: string, check: () => Promise<void>) => {
+        await showEditor(page);
+        await holdBoard(page, platform);
+        try {
+          await showWhiteboard(page);
+          await eventually(view, (now) => now === mine, (now) => `the board opened at ${now}, not ${mine}`);
+          expect(!(await page.count('.board-node')), 'the cards were not held back');
+          await check();
+        } finally {
+          await page.evaluate('window.e2eRelease()');
+        }
+      };
+      const pressFit = async (mine: string) => {
+        await page.click('.zoom-controls button', 'Fit');
+        await sleep(SAVE_MS);
+        const now = await view();
+        expect(now === mine, `Fit before the cards were there moved the view: ${mine} -> ${now}`);
+      };
+
+      // Waits, then fits, and it is the fitted view that is kept.
+      let mine = await ownView();
+      await whileLoading(mine, () => pressFit(mine));
+      await cardsDrawn();
+      const fitted = await eventually(view, (now) => now !== mine, () => 'the waiting Fit did nothing');
+      await page.click('.zoom-controls button', 'Fit');
+      await sleep(SAVE_MS);
+      expect((await view()) === fitted, `the waiting Fit gave ${fitted}, a Fit with the cards there ${await view()}`);
+      await reload(page);
+      await showWhiteboard(page);
+      await eventually(view, (now) => now === fitted, (now) => `the fitted view was not kept: ${fitted} -> ${now}`);
+
+      // Leaving the board drops it: nothing was saved, and nothing is fitted on the way back.
+      mine = await ownView();
+      await whileLoading(mine, async () => {
+        await pressFit(mine);
+        await showEditor(page);
+      });
+      await showWhiteboard(page);
+      await cardsDrawn();
+      await sleep(SAVE_MS);
+      expect((await view()) === mine, `back on the board: ${await view()}, not ${mine}`);
+      await reload(page);
+      await showWhiteboard(page);
+      await eventually(view, (now) => now === mine, (now) => `the view left while loading was not kept: ${mine} -> ${now}`);
+
+      // A move by hand, after it, wins.
+      const hands: Array<[string, () => Promise<void>]> = [
+        ['a scroll', async () => page.wheel(await page.center('.canvas-viewport'), 80)],
+        ['a drag', async () => {
+          const at = await page.center('.canvas-viewport');
+          await page.pointerDrag(at, { x: at.x + 50, y: at.y + 30 });
+        }],
+        ['the + button', () => page.click('[aria-label="Zoom in"]')],
+      ];
+      for (const [what, move] of hands) {
+        mine = await ownView();
+        let moved = '';
+        await whileLoading(mine, async () => {
+          await pressFit(mine);
+          await move();
+          moved = await eventually(view, (now) => now !== mine, () => `${what} did not move the loading board`);
+        });
+        await cardsDrawn();
+        await sleep(SAVE_MS);
+        expect((await view()) === moved, `after ${what}, the waiting Fit still ran: ${moved} -> ${await view()}`);
+      }
+
+      // So does Show on the whiteboard: it moves to the card, at the zoom there was.
+      mine = await ownView();
+      await whileLoading(mine, async () => {
+        await pressFit(mine);
+        await rightClickAt(page, await rowCenter(page, 'E2E Alpha'));
+        await pickItem(page, 'Show on the whiteboard');
+        await sleep(SAVE_MS);
+      });
+      await cardsDrawn();
+      await eventually(view, (now) => now !== mine, () => 'Show did not move the board');
+      await sleep(SAVE_MS);
+      expect(scale(await view()) === scale(mine), `the waiting Fit ran over Show: ${mine} -> ${await view()}`);
+      await page.click('.zoom-level');
+    },
+  },
 ];
+
+/**
+ * Holds the board's cards back until window.e2eRelease(), while its pan and zoom still load: a large board, or a
+ * slow disk. On the desktop the request waits. In a browser every store read is one transaction over all the
+ * tables, so only the app's news that the board's read is done is held.
+ */
+async function holdBoard(page: Page, platform: Platform): Promise<void> {
+  if (platform === 'desktop') {
+    await page.evaluate(`(() => {
+      const send = window.fetch;
+      let release;
+      const gate = new Promise((resolve) => (release = resolve));
+      window.fetch = async (url, init) => {
+        if (String(url).includes('store_call') && JSON.parse(JSON.parse(init.body).request).op === 'queryBoard') await gate;
+        return send(url, init);
+      };
+      window.e2eRelease = () => { window.fetch = send; release(); };
+    })()`);
+    return;
+  }
+  await page.evaluate(`(() => {
+    const held = [];
+    const taken = new WeakSet();
+    // The board's read is the one that asks for many placements at once.
+    const undo = [[IDBObjectStore.prototype, (of) => of], [IDBIndex.prototype, (of) => of.objectStore]].flatMap(([proto, storeOf]) =>
+      ['getAll', 'openCursor'].map((name) => {
+        const read = proto[name];
+        proto[name] = function (...args) {
+          const { name: table, transaction: tx } = storeOf(this);
+          if (table === 'placements' && !taken.has(tx)) {
+            taken.add(tx);
+            const done = tx.oncomplete;
+            tx.oncomplete = (event) => held.push(() => done.call(tx, event));
+          }
+          return read.apply(this, args);
+        };
+        return () => (proto[name] = read);
+      }),
+    );
+    window.e2eRelease = () => {
+      for (const restore of undo) restore();
+      for (const done of held.splice(0)) done();
+    };
+  })()`);
+}
