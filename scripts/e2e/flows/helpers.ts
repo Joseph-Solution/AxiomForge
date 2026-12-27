@@ -486,10 +486,12 @@ export async function holdWrites(page: Page, platform: Platform): Promise<(refus
     await page.evaluate(`(() => {
       const real = window.fetch.bind(window);
       let letGo, refused = false, holding = true;
+      window.e2eWriteHeld = false;
       const held = new Promise((resolve) => (letGo = resolve));
       window.fetch = async (input, init) => {
         const url = typeof input === 'string' ? input : input.url;
         if (!holding || !url.endsWith('/store_call') || !init.body.includes(${JSON.stringify(commit)})) return real(input, init);
+        window.e2eWriteHeld = true;
         await held;
         return real(input, refused ? { ...init, body: init.body.replace(${JSON.stringify(commit)}, ${JSON.stringify(unknown)}) } : init);
       };
@@ -515,7 +517,11 @@ export async function holdWrites(page: Page, platform: Platform): Promise<(refus
       tx.oncomplete = () => db.close();
     })()`);
   }
-  return async (refuse = false) => void (await page.evaluate(`window.e2eLetGo(${refuse})`));
+  return async (refuse = false) => {
+    // On the desktop a write reaches the request only after its reads: let go sooner, it was never held.
+    if (platform === 'desktop') await page.waitFor('window.e2eWriteHeld', 'a write held back');
+    await page.evaluate(`window.e2eLetGo(${refuse})`);
+  };
 }
 
 export const RENDER_FAILED = 'E2E: the list could not be drawn';
