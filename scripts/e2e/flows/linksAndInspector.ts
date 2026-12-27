@@ -790,7 +790,8 @@ export const linksAndInspectorFlows: Flow[] = [
     name: 'Clicks in quick succession open the last one clicked, also when an earlier read answers last: a row, a link and + Note',
     platforms: BOTH,
     async run({ page, platform }) {
-      const [FROM, SLOW, LAST] = ['E2E Click from', 'E2E Click slow', 'E2E Click last'];
+      const [FROM, SLOW, LAST, GONE] = ['E2E Click from', 'E2E Click slow', 'E2E Click last', 'E2E Click gone'];
+      await newNote(page, GONE, 'gone');
       await newNote(page, SLOW, 'slow');
       await newNote(page, LAST, 'last');
       await newNote(page, FROM, 'from');
@@ -854,13 +855,46 @@ export const linksAndInspectorFlows: Flow[] = [
       await showing(LAST, 'Show on the whiteboard, then a row');
       expect(!(await page.count('.toast-error')), `an error for the overtaken note: ${await textOf('.toast-error')}`);
 
+      // + Note, its read held back, then a row.
+      await selectNote(page, FROM);
+      await overtaken(() => page.click('button', '+ Note'), () => clickRow(LAST), LAST);
+      await showing(LAST, '+ Note, then a row');
+
+      // A row, then the same note is deleted while its read waits: it stays deleted.
+      const deleteGone = async () => {
+        await rightClickAt(page, await rowCenter(page, GONE));
+        await pickItem(page, 'Delete');
+        await page.waitFor(listLacks(GONE), `"${GONE}" gone from the list`);
+      };
+      await overtaken(() => clickRow(GONE), deleteGone, LAST);
+      await showing(LAST, 'a row, then that note deleted');
+
+      // A read that fails: nothing changes, with an error only if the note is still asked for.
+      await overtaken(() => clickRow(SLOW), () => clickRow(LAST), LAST, true);
+      expect(!(await page.count('.toast-error')), `an error for the overtaken row: ${await textOf('.toast-error')}`);
+      // The app logs the error it shows: that one line is expected.
+      await page.evaluate(`(() => { const { error } = console; console.error = () => void (console.error = error); })()`);
+      const fail = await holdRead(page, platform);
+      await clickRow(SLOW);
+      await page.waitFor('window.e2eReadHeld', 'the row’s read held back');
+      await fail(true);
+      await page.waitFor(`!!document.querySelector('.toast-error')`, 'the error of the read that failed');
+      await showing(LAST, 'a row whose read failed');
+      await page.click('.toast-error button', 'Dismiss');
+
+      // Show on the whiteboard, then typing in the open note: the view stays, and the note.
+      await selectNote(page, FROM);
+      await overtaken(showSlow, () => typingGoesInto(FROM, ' more'), FROM);
+      await showing(FROM, 'Show on the whiteboard, then typing');
+      expect(!(await page.count('.canvas-pane')), 'the whiteboard came up over the note being typed in');
+
       await reload(page);
       await showEditor(page);
       const saved = async (title: string, ending: string) => {
         await selectNote(page, title);
         await eventually(() => textOf(EDITOR), (text) => text.endsWith(ending), (text) => `“${title}” reads “${text}” after a reload, not ending in “${ending}”`);
       };
-      await saved(FROM, 'kept');
+      await saved(FROM, 'kept more');
       await saved(SLOW, 'slow');
       await saved(LAST, 'last one two');
     },

@@ -23,6 +23,11 @@ export class SwitchIntent {
     return this.askFor(id, false);
   }
 
+  /** `ids` are deleted or purged; none given: the graph changed under every request (undo, redo, restore). */
+  gone(ids?: readonly string[]): void {
+    if (!ids || (this.entity?.id != null && ids.includes(this.entity.id))) this.entity = null;
+  }
+
   private askFor(id: string, opens: boolean): () => boolean {
     if (opens) this.view = null;
     const request = (this.entity = { id, opens });

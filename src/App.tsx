@@ -76,11 +76,14 @@ export default function App() {
     setFocusId(null);
     setToShow(null);
   }, []);
-  const clearSelected = useCallback(() => setSelectedEntity(null), [setSelectedEntity]);
 
   // A switch or an opening happens only if it still stands after its save and read: the last one asked
   // for wins, and typing keeps the view.
   const [intent] = useState(() => new SwitchIntent());
+  const clearSelected = useCallback(() => {
+    intent.gone();
+    setSelectedEntity(null);
+  }, [intent, setSelectedEntity]);
 
   const { error, toast, reportError, showToast, clearToast, clearError } = useNotifications();
   const { openFolders, setFolderOpen, loadOpenFolders } = useOpenFolders();
@@ -214,14 +217,20 @@ export default function App() {
   const select = useCallback(
     async (id: string, stillAsked = intent.select(id)) => {
       if (!(await pendingSaved())) return false;
-      const entity = await graphStore.getEntity(id);
+      let entity: Entity | null;
+      try {
+        entity = await graphStore.getEntity(id);
+      } catch (e) {
+        if (stillAsked()) reportError(e);
+        return false;
+      }
       if (!stillAsked()) return false;
       setJustCreatedId(null);
       setReveal(null); // a block shown earlier is not shown again when its note is opened later
       setSelectedEntity(entity);
       return true;
     },
-    [intent, pendingSaved, setSelectedEntity],
+    [intent, pendingSaved, reportError, setSelectedEntity],
   );
 
   const switchView = useCallback(
@@ -253,7 +262,9 @@ export default function App() {
   /** Select it and show it on the whiteboard, which adds it if it isn't there (Whiteboard.tsx). */
   const showOnBoard = useCallback(
     async ({ id, kind, name }: EntitySummary) => {
-      const stillAsked = intent.ask(id);
+      // It asks for the entity and for the view: typing in the open note calls the view off, and so all of it.
+      const [entityAsked, viewAsked] = [intent.select(id), intent.ask()];
+      const stillAsked = () => entityAsked() && viewAsked();
       try {
         const entity = await graphStore.getEntity(id);
         if (!entity || entity.deletedAt != null) throw new UserNotice(`${quoted(name)} was deleted in another window.`);

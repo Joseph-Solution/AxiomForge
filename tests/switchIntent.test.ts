@@ -84,6 +84,35 @@ describe('quick requests for several entities', () => {
     expect(later()).toBe(true);
   });
 
+  test('what is deleted or purged calls off a request for it, and only for it', () => {
+    const intent = new SwitchIntent();
+    const view = intent.ask();
+    const asked = intent.select('a');
+    intent.gone(['b', 'c']);
+    expect(asked()).toBe(true);
+    intent.gone(['b', 'a']);
+    expect(asked()).toBe(false);
+    expect(view()).toBe(true);
+  });
+
+  test('a cleared selection or a restore calls off any request for an entity', () => {
+    for (const ask of [(i: SwitchIntent) => i.select('a'), (i: SwitchIntent) => i.ask('a'), (i: SwitchIntent) => i.ask('')]) {
+      const intent = new SwitchIntent();
+      const asked = ask(intent);
+      intent.gone();
+      expect(asked()).toBe(false);
+    }
+  });
+
+  test('a request for both an entity and a view ends with typing, though the entity alone would not', () => {
+    const intent = new SwitchIntent();
+    const [entity, view] = [intent.select('a'), intent.ask()];
+    expect(entity() && view()).toBe(true);
+    intent.typed();
+    expect(entity()).toBe(true);
+    expect(view()).toBe(false);
+  });
+
   test('a selection gives way to typing in that one in the Inspector, not to typing elsewhere', () => {
     const intent = new SwitchIntent();
     const asked = intent.select('a');

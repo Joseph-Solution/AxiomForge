@@ -88,6 +88,7 @@ export function useEntityActions(options: EntityActionsOptions) {
         const done = graphStore.deleteEntity(entity.id);
         history.record(step, done);
         await done;
+        intent.gone([entity.id]); // a slow read asked for earlier must not bring it back
         if (selectedIdRef.current === entity.id) setSelectedEntity(null);
         showToast({ message: step.label, step, offer: 'undo' });
         await refresh();
@@ -95,7 +96,7 @@ export function useEntityActions(options: EntityActionsOptions) {
         reportError(e);
       }
     },
-    [history, refresh, reportError, selectedIdRef, setSelectedEntity, showToast],
+    [history, intent, refresh, reportError, selectedIdRef, setSelectedEntity, showToast],
   );
 
   const pin = useCallback(
@@ -140,6 +141,7 @@ export function useEntityActions(options: EntityActionsOptions) {
       if (!(await pendingSaved())) return;
       try {
         const purged = await graphStore.purgeEntities(ids);
+        intent.gone([...ids, ...purged]);
         // An undo that needs what is now gone can't be done.
         history.forget([...ids, ...purged]);
         clearToast();
@@ -147,7 +149,7 @@ export function useEntityActions(options: EntityActionsOptions) {
         reportError(e);
       }
     },
-    [clearToast, history, pendingSaved, reportError],
+    [clearToast, history, intent, pendingSaved, reportError],
   );
 
   return { create, remove, pin, restore, purge };
