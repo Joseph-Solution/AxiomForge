@@ -683,6 +683,8 @@ export const undoAndBoardFlows: Flow[] = [
     async run({ page, platform }) {
       const [A, B, C, SRC, DEST] = ['E2E Asked A', 'E2E Asked B', 'E2E Asked C', 'E2E Asked from', 'E2E Asked to'];
       const undo = () => page.press('z', CTRL);
+      /** Ctrl+Z still held down: the key as the system sends it again. */
+      const held = () => page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: CTRL, autoRepeat: true });
       /** After a moment, so a second undo would show too: these are in the list, those are not. */
       const listIs = async (here: string[], gone: string[], what: string) => {
         await sleep(SAVE_MS);
@@ -701,7 +703,8 @@ export const undoAndBoardFlows: Flow[] = [
       await undo();
       await letGo(true);
       await expectNotice(page, WRITE_FAILED);
-      await listIs([B, C], [A], 'after Ctrl+Z of a delete that failed');
+      await held();
+      await listIs([B, C], [A], 'after Ctrl+Z of a delete that failed, still held');
       await undo(); // asked again
       await page.waitFor(listHas(A), 'A back');
 
@@ -713,7 +716,7 @@ export const undoAndBoardFlows: Flow[] = [
       await letGo();
       await page.waitFor(listLacks(C), 'B and C deleted');
       await listIs([A], [B, C], 'after Ctrl+Z, then another delete');
-      // Held down over a slow database, it still goes back step by step.
+      // Pressed twice over a slow database, it goes back step by step.
       letGo = await holdWrites(page, platform);
       await undo();
       await undo();
@@ -732,6 +735,15 @@ export const undoAndBoardFlows: Flow[] = [
       await letGo();
       await page.waitFor(listHas(B), 'B back');
       await listIs([B, C], [A], 'after two clicks on Undo');
+      // And its Redo, then.
+      letGo = await holdWrites(page, platform);
+      await page.click('.toast button', 'Redo');
+      await page.click('.toast button', 'Redo');
+      await letGo();
+      await page.waitFor(listLacks(B), 'B deleted again');
+      await listIs([C], [A, B], 'after two clicks on Redo');
+      await undo();
+      await page.waitFor(listHas(B), 'B back');
 
       // In a note: Ctrl+Z pressed while a move is being written, which fails, undoes nothing typed before.
       await newNote(page, DEST, 'target');
