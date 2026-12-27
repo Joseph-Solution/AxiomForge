@@ -202,14 +202,33 @@ describe('a key or a toast button, outside a note', () => {
     };
     const window = globals.window as EventTarget;
     window.addEventListener(CANCEL_DRAG, holder);
+    const field = new Element();
+    field.tagName = 'INPUT';
     press('undo');
     press('undo', { repeat: true }); // the drag is over, the key still held
+    expect(press('undo', { repeat: true, target: field }).defaultPrevented).toBe(true); // nor the field's own undo
     await settle();
     expect(log).toEqual([]);
+    expect(press('undo', { target: field }).defaultPrevented).toBe(false); // pressed anew: the field's
     press('undo');
     await settle();
     expect(log).toEqual(['undo a']);
     window.removeEventListener(CANCEL_DRAG, holder);
+  });
+
+  test('an undo asked for before a drag and waiting for a save runs, also when a key then calls the drag off', async () => {
+    const { log, step } = world();
+    const app = mount({ slow: true });
+    app.history.record(step('a'));
+    app.history.record(step('b'));
+    press('undo');
+    const holder = (event: Event) => event.preventDefault();
+    const window = globals.window as EventTarget;
+    window.addEventListener(CANCEL_DRAG, holder);
+    press('undo');
+    window.removeEventListener(CANCEL_DRAG, holder);
+    await app.save();
+    expect(log).toEqual(['undo b']);
   });
 
   test('a toast button clicked twice takes its own step only', async () => {

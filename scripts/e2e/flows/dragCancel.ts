@@ -2,7 +2,7 @@
 
 import { CTRL, SHIFT, sleep, type Page } from '../cdp';
 import { ONE, PAINTED, hoverSays, middleOf, onLargeBoard, zoomTo } from './farBoard';
-import { BOTH, MENU_CLOSED, SAVE_MS, cardExpr, dropOnBoard, eventually, expect, holdOf, newNote, reload, showWhiteboard, type Flow } from './helpers';
+import { BOTH, FOLDER_ROW, MENU_CLOSED, MENU_OPEN, SAVE_MS,cardExpr, dropOnBoard, eventually, expect, holdOf, newNote, reload, showWhiteboard, type Flow } from './helpers';
 import { failNextMove } from './whiteboardCore';
 
 type Point = { x: number; y: number };
@@ -129,6 +129,52 @@ export const dragCancelFlows: Flow[] = [
       await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...z });
       await sleep(SAVE_MS);
       await isAt(page, moved, 'after the repeat of a held Ctrl+Z');
+
+      // The same with the focus gone to a field by the repeat: what was typed there stays.
+      const SEARCH = 'input.search';
+      const typed = () => page.evaluate<string>(`document.querySelector('${SEARCH}').value`);
+      await page.click(SEARCH);
+      await page.type('F93');
+      await callOff('Ctrl+Z held over a field', async (p) => {
+        await p.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...z });
+        await p.evaluate(`document.querySelector('${SEARCH}').focus()`);
+        await p.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...z, autoRepeat: true });
+        await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...z });
+      }, moved);
+      expect((await typed()) === 'F93', `the repeat of a held Ctrl+Z changed the field to "${await typed()}"`);
+      await page.click(SEARCH);
+      await page.press('a', CTRL);
+      await page.press('Backspace');
+
+      // The left button let go before the right one: still no menu. A later right-click opens it.
+      const held = await take(page, await grip(page), { x: 30, y: 40 });
+      await page.mouse('mousePressed', held, { button: 'right', buttons: 3 });
+      await page.mouse('mouseReleased', held, { buttons: 2 });
+      await page.mouse('mouseReleased', held, { button: 'right', buttons: 0 });
+      await sleep(200);
+      expect(await page.evaluate<boolean>(MENU_CLOSED), 'a menu opened after the left button was let go first');
+      await isAt(page, moved, 'the left button let go first');
+      await page.clickAt(await grip(page), { button: 'right' });
+      await page.waitFor(MENU_OPEN, 'the menu of a later right-click');
+      await page.press('Escape');
+      await page.waitFor(MENU_CLOSED, 'the menu closed');
+
+      // Escape that calls a drag off leaves a rename that has the focus.
+      const NAMING = `document.activeElement?.classList.contains('folder-name-input')`;
+      await page.click('button[title="New folder"]');
+      await page.waitFor(NAMING, 'the new folder’s name, to type');
+      await page.press('Enter');
+      const row = `${FOLDER_ROW('New folder')}.querySelector('.entity-row')`;
+      await page.waitFor(`!!${FOLDER_ROW('New folder')}?.querySelector('.entity-name')`, 'the folder named');
+      await callOff('Escape with a rename open', async (p) => {
+        await p.evaluate(`${row}.focus()`);
+        await p.press('F2');
+        await p.waitFor(NAMING, 'the rename open during the drag');
+        await p.press('Escape');
+        expect(await p.evaluate<boolean>(NAMING), 'Escape closed the rename too');
+      }, moved);
+      await page.press('Escape');
+      await page.waitFor(`!(${NAMING})`, 'the next Escape closes the rename');
 
       // A finger. The browser captures it for what it touched before the app takes it over, which is no lost capture;
       // and its cancel is the browser's own pointercancel.

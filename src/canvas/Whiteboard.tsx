@@ -83,6 +83,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** The card, label or loop that has the keyboard focus, or holds what has it. */
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
+  /** The right button has called a drag off: its press opens no menu. */
+  const rightSpent = useRef(false);
   const [menu, setMenu] = useState<BoardMenu | null>(null);
   const latest = useLatest({ onError });
 
@@ -176,8 +178,20 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
   // What else calls a drag off (docs/architecture/canvas.md#calling-a-drag-off).
   useEffect(() => {
+    let escapeSpent = false;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape' && callOff()) event.preventDefault();
+      if (event.key !== 'Escape') return;
+      escapeSpent = callOff() || (escapeSpent && event.repeat);
+      if (!escapeSpent) return;
+      event.preventDefault();
+      event.stopPropagation(); // nor a rename or a menu with the focus
+    };
+    const onRight = (event: Event) => {
+      if (rightSpent.current && event.type === 'contextmenu') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      rightSpent.current = false; // a new press asks as usual
     };
     const onLost = (event: globalThis.PointerEvent) => {
       if (drag.current?.pointerId === event.pointerId) callOff();
@@ -186,12 +200,16 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       if (callOff()) event.preventDefault();
     };
     window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onRight, true);
+    window.addEventListener('contextmenu', onRight, true);
     // Follows a cancelled pointer too. Heard on the window: a card taken out of the page mid-drag tells the document.
     window.addEventListener('lostpointercapture', onLost);
     window.addEventListener('blur', callOff);
     window.addEventListener(CANCEL_DRAG, onAsked);
     return () => {
       window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onRight, true);
+      window.removeEventListener('contextmenu', onRight, true);
       window.removeEventListener('lostpointercapture', onLost);
       window.removeEventListener('blur', callOff);
       window.removeEventListener(CANCEL_DRAG, onAsked);
@@ -219,7 +237,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const d = drag.current;
     if (!d || d.pointerId !== event.pointerId) return;
     // The right button pressed too. (A release that never came is a lost capture: the browser says so first.)
-    if (event.buttons & 2) return void callOff();
+    if (event.buttons & 2) return void (rightSpent.current = callOff());
     const dx = (event.clientX - d.startX) / viewport.k;
     const dy = (event.clientY - d.startY) / viewport.k;
     if (!d.moved && Math.hypot(dx, dy) * viewport.k < 4) return;
