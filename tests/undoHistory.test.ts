@@ -56,6 +56,78 @@ describe('UndoHistory', () => {
     expect((await history.redo()).kind).toBe('empty');
   });
 
+  test('a change whose write fails keeps what could be redone; one that lands empties it', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    history.record(step('b'));
+    await history.undo();
+    expect(history.nextRedo()?.label).toBe('b');
+
+    const failed = deferred();
+    history.record(step('dup'), failed.promise);
+    failed.reject(new Error('already linked'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(history.nextRedo()?.label).toBe('b');
+    expect((await history.redo()).kind).toBe('done');
+    expect(log).toEqual(['undo b', 'redo b']);
+
+    await history.undo();
+    expect(history.nextRedo()?.label).toBe('b');
+    const landed = deferred();
+    history.record(step('c'), landed.promise);
+    expect(history.nextRedo()?.label).toBe('b'); // still kept until the write lands
+    landed.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(history.nextRedo()).toBeNull();
+    expect((await history.redo()).kind).toBe('empty');
+  });
+
+  test('a redo pressed while a change is held waits for it, for both outcomes', async () => {
+    for (const outcome of ['lands', 'fails'] as const) {
+      const { log, step } = world();
+      const history = new UndoHistory();
+      history.record(step('a'));
+      await history.undo();
+      const pending = deferred();
+      history.record(step('b'), pending.promise);
+      const redone = history.redo();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(log).toEqual(['undo a']); // waits for pending write before deciding
+
+      if (outcome === 'lands') {
+        pending.resolve();
+        expect((await redone).kind).toBe('empty');
+        expect(history.nextRedo()).toBeNull();
+        expect((await history.redo()).kind).toBe('empty');
+        expect(log).toEqual(['undo a']);
+      } else {
+        pending.reject(new Error('refused'));
+        expect((await redone).kind).toBe('empty'); // surprised: does nothing for the held press
+        expect(history.nextRedo()?.label).toBe('a'); // redo list preserved
+        expect((await history.redo()).kind).toBe('done'); // fresh press redoes a
+        expect(log).toEqual(['undo a', 'redo a']);
+      }
+    }
+  });
+
+  test('an undo and a redo pressed in quick turn still work with pending and settled writes', async () => {
+    const { log, step } = world();
+    const history = new UndoHistory();
+    history.record(step('a'));
+    const pending = deferred();
+    history.record(step('b'), pending.promise);
+    const pair = [history.undo(), history.redo()];
+    pending.resolve();
+    expect((await Promise.all(pair)).map((o) => o.kind)).toEqual(['done', 'done']);
+    expect(log).toEqual(['undo b', 'redo b']);
+    const settledPair = [history.undo(), history.redo()];
+    expect((await Promise.all(settledPair)).map((o) => o.kind)).toEqual(['done', 'done']);
+    expect(log).toEqual(['undo b', 'redo b', 'undo b', 'redo b']);
+  });
+
   test('an undo pressed while the step is still being written waits for the write', async () => {
     const { log, step } = world();
     const history = new UndoHistory();

@@ -23,6 +23,7 @@ export function ChoicePicker<T>({ idPrefix, placeholder, inputLabel, listLabel, 
   const choose = (choice: T) => { if (!picked.current) { picked.current = true; onPick(choice); } };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
     const n = choices.length;
     if (event.key === 'ArrowDown' && n > 0) setActive((at + 1) % n);
     else if (event.key === 'ArrowUp' && n > 0) setActive((at - 1 + n) % n);

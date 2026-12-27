@@ -201,6 +201,7 @@ export function MovePicker({ targets, onPick, onCancel }: { targets: MoveTargets
   }, [targets, search]);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
     const count = found?.length ?? 0;
     if (event.key === 'ArrowDown' && count > 0) setActive((i) => (i + 1) % count);
     else if (event.key === 'ArrowUp' && count > 0) setActive((i) => (i - 1 + count) % count);

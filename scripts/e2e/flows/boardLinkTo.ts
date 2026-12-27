@@ -128,6 +128,20 @@ async function mouseAndKeys(target: Target): Promise<void> {
   // Keys typed in the chooser never reach the board (Ctrl+A, Space, Delete, Ctrl+Z, arrows).
   const cardsBefore = await page.count('.board-node');
   await page.type(B.name);
+  // IME composing Enter: chooser leaves it to the IME (not defaultPrevented), stays open, and stops propagation.
+  const ime = await page.evaluate<{ prevented: boolean; reachedBoard: boolean }>(`(() => {
+    let reachedBoard = false;
+    const vp = document.querySelector('${VIEWPORT}');
+    const onBoard = () => { reachedBoard = true; };
+    vp.addEventListener('keydown', onBoard);
+    const e = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+    document.querySelector('${PICKER_INPUT}').dispatchEvent(e);
+    vp.removeEventListener('keydown', onBoard);
+    return { prevented: e.defaultPrevented, reachedBoard };
+  })()`);
+  expect(!ime.prevented && !ime.reachedBoard, `composing Enter mishandled: ${JSON.stringify(ime)}`);
+  expect(await page.evaluate<boolean>(PICKER_OPEN), 'composing Enter closed the chooser');
+
   await page.press('a', CTRL);
   expect((await page.evaluate<string>(`document.querySelector('.inspector-pane [role="status"]').textContent`)) === '', 'Ctrl+A in chooser selected board cards');
   await page.press('Backspace');
@@ -138,7 +152,12 @@ async function mouseAndKeys(target: Target): Promise<void> {
   await page.press('ArrowUp');
   expect((await page.count('.board-node')) === cardsBefore, 'keys in chooser removed a card from the board');
 
-  // Escape closes chooser and returns focus to card A so the next key works there.
+  // Clicking the chooser heading leaves focus in the field so Escape still closes and returns focus to card A.
+  const heading = await page.center('.link-picker .folder-picker-title');
+  const headingHit = await page.evaluate<boolean>(`!!document.elementFromPoint(${heading.x}, ${heading.y})?.closest('.folder-picker-title')`);
+  expect(headingHit, 'heading click would not land on chooser title');
+  await page.clickAt(heading);
+  expect(await page.evaluate<boolean>(`!!document.activeElement?.matches('${PICKER_INPUT}')`), 'clicking chooser heading took focus from its field');
   await page.press('Escape');
   await page.waitFor(PICKER_CLOSED, 'chooser closed by Escape');
   expect((await activeBoardId(page)) === A.id, `Escape did not return focus to card A: ${await activeBoardId(page)}`);
@@ -152,14 +171,28 @@ async function mouseAndKeys(target: Target): Promise<void> {
   await page.press('Enter');
   await page.waitFor(`${PICKER_OPEN} && document.activeElement?.matches('${PICKER_INPUT}')`, 'Shift+F10 opened Link to… chooser');
   await page.type(FAR.name);
-  // Double Enter in the same tick must create only one link and keep the link selected.
+  // Double Enter in the same tick must fire only one pick: watch .toasts for any second-pick "already linked" message.
   await page.evaluate(`(() => {
-    const input = document.querySelector('${PICKER_INPUT}');
-    for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    window.__f102Toasts = [];
+    const box = document.querySelector('.toasts');
+    const seen = () => { for (const el of box.querySelectorAll('.toast span')) window.__f102Toasts.push(el.textContent); };
+    window.__f102ToastObs = new MutationObserver(seen);
+    window.__f102ToastObs.observe(box, { childList: true, subtree: true, characterData: true });
   })()`);
-  await page.waitFor(PICKER_CLOSED, 'Enter closed chooser');
-  expect((await activeBoardId(page)) === A.id, `Enter did not return focus to card A: ${await activeBoardId(page)}`);
-  await eventually(() => inspectedPlaceholder(page), (p) => p === `${A.name} → ${FAR.name}`, (p) => `Inspector placeholder: "${p}"`);
+  try {
+    await page.evaluate(`(() => {
+      const input = document.querySelector('${PICKER_INPUT}');
+      for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    await page.waitFor(PICKER_CLOSED, 'Enter closed chooser');
+    expect((await activeBoardId(page)) === A.id, `Enter did not return focus to card A: ${await activeBoardId(page)}`);
+    await eventually(() => inspectedPlaceholder(page), (p) => p === `${A.name} → ${FAR.name}`, (p) => `Inspector placeholder: "${p}"`);
+    await sleep(150);
+    const toasts = await page.evaluate<string[]>('window.__f102Toasts');
+    expect(toasts.length === 0, `double Enter triggered a second pick (toasts: ${JSON.stringify(toasts)})`);
+  } finally {
+    await page.evaluate(`window.__f102ToastObs?.disconnect(); delete window.__f102ToastObs; delete window.__f102Toasts;`);
+  }
   expect((await inspectedTitle(page)) === '', 'drawn link wrote a title into the store');
   await rememberInspected(page);
   await eventually(() => edgeCount(page), (n) => n === edgesBefore + 1, (n) => `expected 1 new edge (double Enter), got ${n - edgesBefore}`);
@@ -225,11 +258,16 @@ async function alreadyLinkedAndDirections(target: Target): Promise<void> {
   // Ctrl+Z undoes UNTITLED → B (the previous real step), NOT A → B!
   await undo(page);
   await eventually(() => edgeCount(page), (n) => n === beforeDup - 1, (n) => `Ctrl+Z after already-linked: ${n}`);
-  // Verify A → B is still active by clicking its line dot (or checking line menu doesn't offer Link to…).
+  // Already-linked pick right after undo must NOT empty Redo!
   await openLinkToByMouse(page, A.name);
   await page.type(B.name);
   await page.press('Enter');
+  await eventually(() => toastText(page), (t) => t.includes('already linked'), (t) => `second already-linked toast missing: "${t}"`);
   await eventually(() => inspectedId(page), (id) => id === abId, (id) => `A → B was undone instead of UNTITLED → B: ${id}`);
+  await redo(page);
+  await eventually(() => edgeCount(page), (n) => n === beforeDup, (n) => `already-linked pick cleared Redo: ${n}`);
+  await undo(page);
+  await eventually(() => edgeCount(page), (n) => n === beforeDup - 1, (n) => `re-undo UNTITLED → B: ${n}`);
 
   // Line menu does NOT offer "Link to…".
   const dot = await page.evaluate<Point | null>(`(() => {
@@ -285,6 +323,46 @@ async function heldFailedAndUndo(target: Target): Promise<void> {
   });
   await eventually(() => edgeCount(page), (n) => n === beforeQueued + 2, (n) => `queued writes landed ${n - beforeQueued} of 2 edges`);
   await eventually(() => inspectedName(page), (n) => n === DUP2.name, (n) => `selection changed away from user's pick: "${n}"`);
+
+  // 2b. Group chosen while link is being saved stays selected; repeated Enter on focused card does nothing.
+  const beforeGroupKeep = await edgeCount(page);
+  await whileHeld(target, async (letGo) => {
+    await openLinkToByMouse(page, A.name);
+    await page.type(DUP1.name);
+    await page.press('Enter');
+    await page.waitFor(PICKER_CLOSED, 'chooser closed while write held for group test');
+    await page.evaluate(`document.querySelector('${VIEWPORT}').focus()`);
+    await page.press('a', CTRL);
+    await eventually(() => page.evaluate<string>(`document.querySelector('.inspector-pane [role="status"]').textContent`), (t) => t.includes('selected'), () => 'Ctrl+A did not form group while link write held');
+    await letGo();
+  });
+  await eventually(() => edgeCount(page), (n) => n === beforeGroupKeep + 1, (n) => `link write did not land during group keep test: ${n}`);
+  await sleep(150);
+  const groupStatus = await page.evaluate<string>(`document.querySelector('.inspector-pane [role="status"]').textContent`);
+  expect(groupStatus.includes('selected'), `landing link cleared group selected meanwhile: "${groupStatus}"`);
+  await page.press('Escape'); // end group
+  await undo(page); // remove A -> DUP1 so counts stay clean
+  await eventually(() => edgeCount(page), (n) => n === beforeGroupKeep, (n) => `undo A -> DUP1: ${n}`);
+
+  // Repeated Enter on the card after picking with Enter must not steal the Inspector back.
+  await click(page, A.name);
+  await whileHeld(target, async (letGo) => {
+    await page.press('F10', SHIFT);
+    await page.waitFor(MENU_OPEN, 'Shift+F10 opened card menu for repeat-Enter test');
+    await page.press('ArrowDown');
+    await page.press('ArrowDown');
+    await page.press('Enter');
+    await page.waitFor(`${PICKER_OPEN} && document.activeElement?.matches('${PICKER_INPUT}')`, 'chooser for repeat-Enter test');
+    await page.type(DUP1.name);
+    await page.press('Enter');
+    await page.waitFor(PICKER_CLOSED, 'chooser closed for repeat-Enter test');
+    expect((await activeBoardId(page)) === A.id, `focus did not return to card A before repeat Enter: ${await activeBoardId(page)}`);
+    await page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))`);
+    await letGo();
+  });
+  await eventually(() => inspectedPlaceholder(page), (p) => p === `${A.name} → ${DUP1.name}`, (p) => `repeated Enter on card stole Inspector: "${p}"`);
+  await undo(page);
+  await eventually(() => edgeCount(page), (n) => n === beforeGroupKeep, (n) => `undo repeat-Enter link: ${n}`);
 
   // 3. Failed write: error shows, no line, no undo step (Ctrl+Z undoes B -> LONG instead).
   const beforeFail = await edgeCount(page);

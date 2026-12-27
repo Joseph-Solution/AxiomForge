@@ -224,9 +224,9 @@ export async function settleBeforeClose(): Promise<boolean> {
  * Desktop app (Tauri): closing the window first settles every unsaved edit (settleBeforeClose),
  * including edits made while it waits. If an edit could be neither saved nor durably staged, the
  * window stays open once and `onError` explains; closing it again closes it anyway. `alsoBeforeClose`
- * runs first (the view settings: it never keeps the window open). In a plain browser this does nothing. Returns a function that removes the listener.
+ * runs first (view settings), and `afterEditors` runs after editors settle (queued graph writes); neither keeps the window open. In a plain browser this does nothing. Returns a function that removes the listener.
  */
-export function flushSavesOnWindowClose(onError: (error: unknown) => void = console.error, alsoBeforeClose?: () => Promise<void>): () => void {
+export function flushSavesOnWindowClose(onError: (error: unknown) => void = console.error, alsoBeforeClose?: () => Promise<void>, afterEditors?: () => Promise<void>): () => void {
   if (!isTauri()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | null = null;
@@ -235,7 +235,9 @@ export function flushSavesOnWindowClose(onError: (error: unknown) => void = cons
     .onCloseRequested(async (event) => {
       // One listener does it all: Tauri closes the window as soon as any listener's handler ends.
       await alsoBeforeClose?.().catch(() => {});
-      if ((await settleBeforeClose()) || warned) return;
+      const safe = await settleBeforeClose();
+      await afterEditors?.().catch(() => {});
+      if (safe || warned) return;
       warned = true;
       event.preventDefault();
       onError(new Error('Some edits could not be saved or kept for the next start. Close again to quit anyway.'));
