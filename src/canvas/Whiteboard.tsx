@@ -382,7 +382,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     // A card or the board is being dragged with another button: that goes on, and nothing is asked.
     if (drag.current || box.current?.moved || event.buttons & ~2) return;
     const at = toWorld(event.clientX, event.clientY);
-    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null) // the Menu key on the area: the board's menu;
+    // The Menu key on the area: the board's menu.
+    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null);
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
