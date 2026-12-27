@@ -1121,6 +1121,30 @@ export function describeStoreContract(harness: StoreHarness): void {
         // Exact newest-first order preserved without sorting.
         expect(pagedAll.filter((s) => s.folderId === folder.id).map((s) => s.id)).toEqual([...keptNotes].reverse());
         expect((await store.listSummaries({ kind: 'relation' })).filter((s) => s.folderId === folder.id)).toHaveLength(1010);
+
+        // Sparse candidates against many roles (1 candidate vs 72 roles: 1 * 60 <= 72) covers IndexedDB's indexed branch.
+        const sparse = await newStore();
+        const sA = await addEntity(sparse, '', { title: 'Sparse A' });
+        const sB = await addEntity(sparse, '', { title: 'Sparse B' });
+        const sparseEntities: typeof importEntities = [
+          { id: 'sparse-bare', kind: 'relation', content: '', props: {}, createdAt: 100, updatedAt: 100, folderId: '' },
+        ];
+        const sparseRoles: typeof importRoles = [
+          { relationId: 'sparse-bare', targetId: sA, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+          { relationId: 'sparse-bare', targetId: sB, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+        ];
+        for (let i = 0; i < 35; i++) {
+          const rid = `sparse-titled-${i}`;
+          sparseEntities.push({ id: rid, kind: 'relation', title: `Titled ${i}`, content: '', props: {}, createdAt: 10 + i, updatedAt: 10 + i, folderId: '' });
+          sparseRoles.push(
+            { relationId: rid, targetId: sA, targetBlockId: null, roleName: 'source', sortOrder: 0 },
+            { relationId: rid, targetId: sB, targetBlockId: null, roleName: 'target', sortOrder: 1 },
+          );
+        }
+        await sparse.importEntities({ entities: sparseEntities, roles: sparseRoles });
+        const sparseAll = (await sparse.listSummaries({ skipBareLinks: true })).map((s) => s.id);
+        expect(sparseAll).not.toContain('sparse-bare');
+        expect(sparseAll).toHaveLength(37); // sA, sB, and 35 titled relations
       });
 
       test('a write that fails changes no summary', async () => {
