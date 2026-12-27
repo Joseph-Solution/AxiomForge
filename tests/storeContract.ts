@@ -21,11 +21,13 @@ import {
   type EntityRelationsResult,
   type IGraphStore,
   type InitReport,
+  type PlacementWrite,
 } from '../src/store/interface';
 import { buildBoard, withHidden } from '../src/canvas/board';
 import { flushPendingSaves, settleBeforeClose, stagePendingSaves } from '../src/editor/saveScheduler';
 import type { GraphTx } from '../src/store/graphTx';
 import type { StorageBackend } from '../src/store/backend';
+import { placementStep } from '../src/canvas/placementSteps';
 import { addedMemberStep } from '../src/inspector/memberSteps';
 import { UserNotice } from '../src/ui/notice';
 import { UndoHistory } from '../src/ui/undoHistory';
@@ -35,7 +37,7 @@ import { BackupError, parseBackup } from '../src/store/backup';
 import type { SyncKeyValue } from '../src/store/staging';
 import { describeRandomSequences } from './randomSequences';
 import { buildSampleGraph, graphOf } from './backupGraph';
-import { addEntity, bodyWithChips, duringLayoutRecovery, duringTitleRecovery, failWrite, keepStagedCopies, stopAnswering, stopClock, typeLink, type SeedableStore } from './helpers';
+import { addEntity, bodyWithChips, duringLayoutRecovery, duringTitleRecovery, failWrite, holdWrites, keepStagedCopies, stopAnswering, stopClock, typeLink, type SeedableStore } from './helpers';
 
 /** A store instance under test. `close()` releases it so the same profile can be opened again. */
 export interface StoreUnderTest extends SeedableStore {
@@ -4629,23 +4631,23 @@ export function describeStoreContract(harness: StoreHarness): void {
         next.close();
       });
 
-      test('what another window did since stays: a newer move of the card, and an undo no longer fits', async () => {
+      test('what another window did since stays: a move of several cards isn’t made, and an undo no longer fits', async () => {
         const { profile, store, a, b, viewId, at, move, reopen } = await board();
         const other = profile.open();
         await other.init();
         stopAnswering(store);
         void store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }, { entityId: b, placement: at(b, 8) }]);
         await settle(); // the clock moves on
-        await move(other, a, 50); // newer; b is still the first window's
+        await move(other, a, 50); // newer: the call for both is stale
         other.close();
         const first = await reopen();
-        expect(await first.xs()).toEqual([50, 8]);
+        expect(await first.xs()).toEqual([50, 100]);
 
         // An undo staged after that move, of a state the card isn't in.
         stopAnswering(first.next);
         void first.next.setPlacements(viewId, [{ entityId: a, placement: at(a, 0), expect: at(a, 7) }]);
         const second = await reopen();
-        expect(await second.xs()).toEqual([50, 8]);
+        expect(await second.xs()).toEqual([50, 100]);
         second.next.close();
       });
 
@@ -4660,7 +4662,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         next.close();
       });
 
-      test('a card or a board gone since is left out, and the rest is saved', async () => {
+      test('a card gone since drops its call whole, and a board gone since its own call only', async () => {
         const { profile, store, a, b, viewId, at, reopen } = await board();
         const other = profile.open();
         await other.init();
@@ -4672,7 +4674,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         await other.purgeEntities([a]);
         other.close();
         const { next, xs } = await reopen();
-        expect(await xs()).toEqual([null, 8]);
+        expect(await xs()).toEqual([null, 100]);
         expect(await next.getPlacements(noBoard)).toEqual([]);
         next.close();
       });
@@ -4716,7 +4718,7 @@ export function describeStoreContract(harness: StoreHarness): void {
       const restore: Array<() => void> = [];
       afterEach(() => restore.splice(0).forEach((undo) => undo()));
 
-      test('a move init couldn’t save doesn’t come back over a newer one it did save; its other cards do (I-11)', async () => {
+      test('a move init couldn’t save doesn’t come back over a newer one it did save; none of its cards do (I-11)', async () => {
         const { store, a, b, viewId, at, move, reopen } = await board();
         stopAnswering(store);
         void store.setPlacements(viewId, [{ entityId: a, placement: at(a, 7) }, { entityId: b, placement: at(b, 8) }]);
@@ -4726,7 +4728,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         first.next.close();
         for (let start = 0; start < 2; start++) {
           const { next, xs } = await reopen();
-          expect(await xs()).toEqual([50, 8]);
+          expect(await xs()).toEqual([50, 100]);
           next.close();
         }
       });
@@ -4746,7 +4748,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         second.next.close();
       });
 
-      test('cards another window moves or takes off the board while init saves them stay so, and the rest is saved (I-12)', async () => {
+      test('cards another window moves or takes off the board while init saves them stay so, and none of the call is saved (I-12)', async () => {
         for (const settled of [true, false]) {
           const { profile, store, a, b, viewId, at, move, reopen } = await board();
           const c = await addEntity(store, 'C');
@@ -4765,7 +4767,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             });
           for (const prepare of [during, undefined]) {
             const { next, xs } = await reopen(prepare);
-            expect(await xs()).toEqual([50, 8]);
+            expect(await xs()).toEqual([50, 100]);
             expect((await next.getPlacements(viewId)).map((p) => p.entityId).sort()).toEqual([a, b].sort());
             next.close();
           }
@@ -4876,6 +4878,248 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect(await third.next.getUiState('centerView')).toBe('whiteboard');
         third.next.close();
       });
+
+      describe('part writes, and a step over several cards (decision #143)', () => {
+        /** board(), with writes that name what they set, and what is stored of each card: [x, width]. */
+        const parts = async () => {
+          const t = await board();
+          const { viewId, at } = t;
+          const onlyMove = (id: string, x: number): PlacementWrite => ({ entityId: id, placement: at(id, x), only: ['at'] });
+          const size = (id: string, width: number, x = 0): PlacementWrite => ({ entityId: id, placement: { ...at(id, x), width }, only: ['size'] });
+          const write = (s: IGraphStore, ...writes: PlacementWrite[]) => s.setPlacements(viewId, writes);
+          const card = async (s: IGraphStore, id: string) => {
+            const p = (await s.getPlacements(viewId)).find((row) => row.entityId === id);
+            return p ? [p.x, p.width ?? null] : null;
+          };
+          const opened = async () => {
+            const other = t.profile.open();
+            await other.init();
+            return other;
+          };
+          /** A store opened now (a reload): where `id` is, and how many dropped changes it reports. */
+          const reload = async (id = t.a) => {
+            const next = t.profile.open();
+            const { droppedChanges } = await next.init();
+            const found = await card(next, id);
+            next.close();
+            return { card: found, dropped: droppedChanges };
+          };
+          return { ...t, onlyMove, size, write, card, reload, opened };
+        };
+
+        for (const only of [['at'] as const, undefined]) {
+          test(`a write that lands late doesn’t make a staged older one newer than a saved one (${only ? 'moves' : 'whole writes'})`, async () => {
+            const { store, a, at, write, reload, opened } = await parts();
+            const [held, gone] = [await opened(), await opened()];
+            const x = (value: number): PlacementWrite => ({ entityId: a, placement: at(a, value), only });
+            const release = holdWrites(held);
+            const late = write(held, x(10));
+            stopAnswering(gone);
+            void write(gone, x(20));
+            keepStagedCopies(store);
+            await write(store, x(30));
+            release();
+            await late;
+            expect((await reload()).card).toEqual([10, null]); // as shown before the reload
+          });
+        }
+
+        test('a resize that lands late leaves a staged older move older than a saved one', async () => {
+          const { store, a, onlyMove, size, write, reload, opened } = await parts();
+          const [held, gone] = [await opened(), await opened()];
+          const release = holdWrites(held);
+          const late = write(held, size(a, 200));
+          stopAnswering(gone);
+          void write(gone, onlyMove(a, 20));
+          keepStagedCopies(store);
+          await write(store, onlyMove(a, 30));
+          release();
+          await late;
+          expect((await reload()).card).toEqual([30, 200]);
+        });
+
+        test('a move that lands late leaves a staged older resize older than a saved one', async () => {
+          const { store, a, onlyMove, size, write, reload, opened } = await parts();
+          const [held, gone] = [await opened(), await opened()];
+          const release = holdWrites(held);
+          const late = write(held, onlyMove(a, 10));
+          stopAnswering(gone);
+          void write(gone, size(a, 200));
+          keepStagedCopies(store);
+          await write(store, size(a, 300));
+          release();
+          await late;
+          expect((await reload()).card).toEqual([10, 300]);
+        });
+
+        test('a later write of another part doesn’t drop an older staged one', async () => {
+          const { store, a, onlyMove, size, write, reload, opened } = await parts();
+          const other = await opened();
+          stopAnswering(store);
+          void write(store, onlyMove(a, 7));
+          await write(other, size(a, 300));
+          other.close();
+          expect((await reload()).card).toEqual([7, 300]);
+        });
+
+        test('… nor after a failed replay, in the one window there is', async () => {
+          const { store, a, onlyMove, size, write, reload, reopen } = await parts();
+          stopAnswering(store);
+          void write(store, onlyMove(a, 7));
+          const first = await reopen(failing(1));
+          await write(first.next, size(a, 300));
+          first.next.close();
+          expect((await reload()).card).toEqual([7, 300]);
+        });
+
+        test('an older build can’t erase what this one staged', async () => {
+          const { profile, store, a, onlyMove, write, reload } = await parts();
+          stopAnswering(store);
+          void write(store, onlyMove(a, 7));
+          // All an older build does with the one key it knows: rewrite it, or remove it.
+          const { storage, key } = profile.staging;
+          expect(storage.getItem(`${key}:layout`)).toBeNull(); // nothing of this call for it to misread
+          storage.setItem(`${key}:layout`, JSON.stringify({ version: 2, placements: [], settings: {} }));
+          storage.removeItem(`${key}:layout`);
+          expect((await reload()).card).toEqual([7, null]);
+        });
+
+        test('what an older build staged is finished, settled by what covers it, and never replaces a newer part', async () => {
+          const { profile, store, a, viewId, at, size, write, reload } = await parts();
+          const { storage, key } = profile.staging;
+          const olderBuild = (x: number) =>
+            storage.setItem(
+              `${key}:layout`,
+              JSON.stringify({ version: 2, placements: [{ id: 'old', stamp: Date.now() + 5, viewId, writes: [{ entityId: a, placement: at(a, x) }] }], settings: {} }),
+            );
+          olderBuild(7);
+          expect((await reload()).card).toEqual([7, null]);
+          expect(storage.getItem(`${key}:layout`)).toBeNull();
+          // A part of it written since: the older call stays for the check, and is refused.
+          olderBuild(8);
+          await settle(); // the clock moves on
+          await write(store, size(a, 300));
+          expect(storage.getItem(`${key}:layout`)).not.toBeNull();
+          expect(await reload()).toEqual({ card: [7, 300], dropped: 0 });
+          expect(storage.getItem(`${key}:layout`)).toBeNull();
+          // All of it written since: it goes at once.
+          olderBuild(9);
+          await settle();
+          await write(store, { entityId: a, placement: at(a, 50) });
+          expect(storage.getItem(`${key}:layout`)).toBeNull();
+        });
+
+        test('a part write never puts a removed card back: live, replayed or as an undo', async () => {
+          const { store, a, at, onlyMove, size, write, reload, card } = await parts();
+          await write(store, onlyMove(a, 10));
+          await write(store, { entityId: a, placement: null });
+          const fromPreview = size(a, 300, 40); // the board still shows the card, at a move that failed
+          await expect(write(store, fromPreview)).rejects.toBeInstanceOf(StateChangedError);
+          await expect(write(store, { ...fromPreview, expect: at(a, 40) })).rejects.toBeInstanceOf(StateChangedError);
+          expect(await card(store, a)).toBeNull();
+          stopAnswering(store);
+          void write(store, fromPreview);
+          expect(await reload()).toEqual({ card: null, dropped: 0 });
+        });
+
+        test('a refused call removes only itself, never another staged one', async () => {
+          const { store, a, b, at, onlyMove, write, reopen, opened, card } = await parts();
+          const c = await addEntity(store, 'C');
+          await write(store, { entityId: c, placement: at(c, 200) });
+          const other = await opened();
+          keepStagedCopies(other);
+          stopAnswering(store);
+          void write(store, onlyMove(b, 8), onlyMove(c, 9));
+          void write(store, onlyMove(a, 7), onlyMove(b, 80));
+          await settle(); // the clock moves on
+          await write(other, onlyMove(a, 50));
+          other.close();
+          const first = await reopen(failing(1)); // B+C fails for now; A+B no longer fits
+          expect([await card(first.next, b), await card(first.next, c)]).toEqual([[100, null], [200, null]]);
+          first.next.close();
+          const second = await reopen();
+          expect([await card(second.next, a), await card(second.next, b), await card(second.next, c)]).toEqual([[50, null], [8, null], [9, null]]);
+          second.next.close();
+        });
+
+        test('every member is checked: a checked write from nothing to nothing for a card that is gone refuses the call', async () => {
+          const { store, a, b, at, write, reload, opened, card } = await parts();
+          await write(store, { entityId: a, placement: null });
+          const writes: PlacementWrite[] = [
+            { entityId: a, placement: null, expect: null },
+            { entityId: b, placement: at(b, 7), expect: at(b, 100) },
+          ];
+          const other = await opened();
+          stopAnswering(other);
+          void write(other, ...writes); // staged before the purge
+          await store.deleteEntity(a);
+          await store.purgeEntities([a]);
+          await expect(write(store, ...writes)).rejects.toBeInstanceOf(StateChangedError);
+          expect(await card(store, b)).toEqual([100, null]);
+          expect(await reload(b)).toEqual({ card: [100, null], dropped: 1 });
+        });
+
+        test('a purged card in a group: none of it is written, and that is reported once', async () => {
+          const { store, a, b, onlyMove, write, reload, opened } = await parts();
+          const other = await opened();
+          stopAnswering(store);
+          void write(store, onlyMove(a, 7), onlyMove(b, 8));
+          await other.deleteEntity(a);
+          await other.purgeEntities([a]);
+          other.close();
+          expect(await reload(b)).toEqual({ card: [100, null], dropped: 1 });
+          expect(await reload(b)).toEqual({ card: [100, null], dropped: 0 });
+        });
+
+        test('a call over several cards that landed, its staged copy left behind, is neither made again nor reported', async () => {
+          const { store, a, b, onlyMove, write, reload, opened, card } = await parts();
+          const other = await opened(); // before the copy is left: its own start would deal with it
+          keepStagedCopies(store); // the page goes between the commit and the removal of the copy
+          await write(store, onlyMove(a, 7), onlyMove(b, 8));
+          await settle(); // the clock moves on
+          await write(other, onlyMove(a, 50));
+          expect(await reload()).toEqual({ card: [50, null], dropped: 0 });
+          expect(await card(other, b)).toEqual([8, null]);
+          other.close();
+        });
+
+        test('a resize after a failed move leaves the card where it is stored', async () => {
+          const { store, a, onlyMove, size, write, card } = await parts();
+          const failed = write(store, onlyMove(a, 40), onlyMove(newId(), 40));
+          const resized = write(store, size(a, 300, 40)); // composed from the board, which shows the move
+          await expect(failed).rejects.toThrow();
+          await resized;
+          expect(await card(store, a)).toEqual([0, 300]);
+        });
+
+        test('a move from data older than a resize keeps the size, also when both are replayed', async () => {
+          const { store, a, onlyMove, size, write, card, reload } = await parts();
+          await write(store, size(a, 300));
+          await write(store, onlyMove(a, 25)); // its placement has no width
+          expect(await card(store, a)).toEqual([25, 300]);
+          stopAnswering(store);
+          void write(store, size(a, 400));
+          void write(store, onlyMove(a, 30));
+          expect((await reload()).card).toEqual([30, 400]);
+        });
+
+        test('the undo of a move after a resize puts back the place only, and so does its redo and its replay', async () => {
+          const { store, a, viewId, at, onlyMove, size, write, card, reload } = await parts();
+          const history = new UndoHistory();
+          const changes = [onlyMove(a, 25)];
+          const written = store.setPlacements(viewId, changes);
+          history.record(placementStep(store, viewId, changes, written, { label: 'Moved', what: 'the move' }), written);
+          await written;
+          await write(store, size(a, 300, 25));
+          expect((await history.undo()).kind).toBe('done');
+          expect(await card(store, a)).toEqual([0, 300]);
+          expect((await history.redo()).kind).toBe('done');
+          expect(await card(store, a)).toEqual([25, 300]);
+          stopAnswering(store);
+          void write(store, { ...onlyMove(a, 0), expect: at(a, 25) });
+          expect((await reload()).card).toEqual([0, 300]);
+        });
+      });
     });
 
     describe('staged data from an older build, or damaged (docs/architecture/store-api.md#the-stored-format)', () => {
@@ -4905,7 +5149,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             for (const r of reports) r.mockRestore();
           }
           const x = async (id: string) => (await next.getPlacements(viewId)).find((p) => p.entityId === id)?.x ?? null;
-          return { next, report, xs: [await x(a), await x(b)], left: [storage.getItem(`${key}:layout`), storage.getItem(key)] };
+          return { next, report, xs: [await x(a), await x(b)], left: [storage.getItem(`${key}:layout`) ?? storage.getItem(`${key}:layout:calls`), storage.getItem(key)] };
         };
         return { store, a, b, viewId, at, start, open: () => profile.open(), staging: profile.staging };
       };
@@ -4933,7 +5177,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         }
       });
 
-      test('they never replace what was saved since; the rest of the same move is still saved', async () => {
+      test('they never replace what was saved since, and none of a move over several cards is saved then', async () => {
         const { store, a, viewId, at, start } = await left(({ a, b, viewId }) => ({
           layout: {
             placements: [{ id: 'one', at: Date.now() + 5, viewId, writes: [a, b].map((id) => ({ entityId: id, placement: { viewId, entityId: id, x: 7, y: 0, styleJson: '{}' } })) }],
@@ -4946,7 +5190,7 @@ export function describeStoreContract(harness: StoreHarness): void {
         await store.setUiState('centerView', 'editor');
         store.close();
         const { next, xs, left: rest } = await start();
-        expect(xs).toEqual([50, 7]);
+        expect(xs).toEqual([50, 100]);
         expect([await next.getUiState('centerView'), await next.getUiState('kept')]).toEqual(['editor', 1]);
         expect(rest).toEqual([null, null]);
         next.close();

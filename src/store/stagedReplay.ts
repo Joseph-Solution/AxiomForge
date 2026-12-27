@@ -16,8 +16,8 @@ import {
   type SaveContentResult,
 } from './interface';
 import { isActive } from './lifecycle';
-import type { StagedEdits, StagedLayout } from './staging';
-import { newNoteRow, putPlacements } from './storeHelpers';
+import type { StagedEdits, StagedLayout, StagedPlacements } from './staging';
+import { ALL_PARTS, newNoteRow, putPlacements, stampView, writtenParts } from './storeHelpers';
 
 /**
  * Store meta key: the link-name rule existing bodies were derived under. Bodies saved before T1.2
@@ -119,32 +119,58 @@ export async function replayStagedEdits(host: ReplayHost): Promise<DamagedEdit[]
 }
 
 /**
- * Write the card placements and view settings a reload or close cut off, oldest first. What no
- * longer fits (the card moved since an undo was staged, its entity or board is gone) is dropped;
- * what fails stays staged for the next start. Neither blocks this one. Other windows go on writing
- * meanwhile, so whether something newer has landed is asked in the very transaction that writes,
- * of the stamps the database keeps: what is staged can't tell for sure.
+ * What the database says of a staged call. 'landed': it was written (its own stamp is there, and a
+ * call is written whole), only its staged copy stayed. 'spent': it can never be written whole, a card
+ * of it being gone for good or a part it sets written by a newer call. 'open': neither.
  */
-export async function replayStagedLayout(host: ReplayHost): Promise<void> {
+async function fate(tx: GraphTx, { viewId, writes, stamp }: StagedPlacements): Promise<'landed' | 'spent' | 'open'> {
+  let newer = false;
+  for (const part of [undefined, ...ALL_PARTS]) {
+    const set = part ? writes.filter((w) => writtenParts(w).includes(part)) : writes;
+    const stored = await tx.getPlacementStamps(stampView(viewId, part), set.map((w) => w.entityId));
+    if (stored.includes(stamp)) return 'landed';
+    newer ||= stored.some((other) => other > stamp);
+  }
+  const ids = writes.map((w) => w.entityId);
+  const existing = await tx.existingIds(ids);
+  return newer || ids.some((id) => !existing.has(id)) ? 'spent' : 'open';
+}
+
+/**
+ * Write the card placements and view settings a reload or close cut off, oldest first, each call
+ * whole or not at all. What no longer fits (a part written since, a card moved since an undo was
+ * staged, an entity or board gone) is dropped; what fails stays staged for the next start. Neither
+ * blocks this one. Other windows go on writing meanwhile, so whether something newer has landed is
+ * asked in the very transaction that writes, of the stamps the database keeps: what is staged can't
+ * tell for sure. Returns how many dropped calls were of several cards.
+ */
+export async function replayStagedLayout(host: ReplayHost): Promise<number> {
   host.stagedLayout.tidy();
+  let dropped = 0;
+  // It goes by itself: what else is staged for its cards is judged on its own.
+  const refuse = (call: StagedPlacements) => {
+    host.stagedLayout.dropPlacements(call);
+    if (call.writes.length > 1) dropped++;
+  };
   for (const call of host.stagedLayout.placements()) {
     try {
       const done = await host.write(async (tx) => {
         const onBoard = (await tx.listViews()).some((view) => view.id === call.viewId);
-        const now = host.stagedLayout.current(call); // other windows take from it what they moved since
-        if (!now || !onBoard) return now;
-        const ids = now.writes.map((w) => w.entityId);
-        const landed = await tx.getPlacementStamps(now.viewId, ids);
-        const existing = await tx.existingIds(ids);
-        const left = now.writes.filter((w, i) => landed[i] < now.stamp && (w.expect !== undefined || existing.has(w.entityId)));
-        await putPlacements(tx, now.viewId, left, now.stamp);
-        return now;
+        const now = host.stagedLayout.current(call); // another window may have settled it meanwhile
+        if (!now) return null;
+        if (!onBoard) return { call: now, outcome: 'no board' as const };
+        const found = await fate(tx, now);
+        if (found !== 'open') return { call: now, outcome: found };
+        await putPlacements(tx, now.viewId, now.writes, now.stamp, null); // open: nothing is newer
+        return { call: now, outcome: 'landed' as const };
       });
-      if (done) host.stagedLayout.settlePlacements(done);
+      if (done?.outcome === 'landed') host.stagedLayout.settlePlacements(done.call);
+      else if (done?.outcome === 'spent') refuse(done.call);
+      else if (done) host.stagedLayout.dropPlacements(done.call);
     } catch (error) {
       if (error instanceof StateChangedError) {
         // The undo of a move that couldn't be saved waits with it: dropped, the move would come back.
-        if (!host.stagedLayout.followsAnother(call)) host.stagedLayout.dropPlacements(call);
+        if (!host.stagedLayout.followsAnother(call)) refuse(call);
         continue;
       }
       console.error('[AxiomForge] could not save a staged card placement; will retry on next start', error);
@@ -158,4 +184,5 @@ export async function replayStagedLayout(host: ReplayHost): Promise<void> {
       console.warn('[AxiomForge] could not keep a staged view setting; will retry on next start', key, error);
     }
   }
+  return dropped;
 }

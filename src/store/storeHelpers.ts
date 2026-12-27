@@ -23,6 +23,7 @@ import {
   type JsonValue,
   type ListEntitiesFilter,
   type ListSummariesFilter,
+  type PlacementPart,
   type PlacementWrite,
   type RoleWithTarget,
   type StateCheck,
@@ -90,10 +91,34 @@ export function storedPlacement(p: ViewPlacement): ViewPlacement {
   };
 }
 
-export function samePlacement(a: ViewPlacement | null, b: ViewPlacement | null): boolean {
+const PART_FIELDS = { at: ['x', 'y'], size: ['width', 'height'], style: ['styleJson'] } as const;
+export const ALL_PARTS: readonly PlacementPart[] = ['at', 'size', 'style'];
+
+/** The parts a write sets: all of them for a whole write and for a removal. */
+export function writtenParts(write: PlacementWrite): readonly PlacementPart[] {
+  return (write.placement && write.only) || ALL_PARTS;
+}
+
+export function samePlacement(a: ViewPlacement | null, b: ViewPlacement | null, parts = ALL_PARTS): boolean {
   if (!a || !b) return a === b;
   const [x, y] = [storedPlacement(a), storedPlacement(b)];
-  return x.x === y.x && x.y === y.y && x.width === y.width && x.height === y.height && x.styleJson === y.styleJson;
+  return parts.every((part) => PART_FIELDS[part].every((field) => x[field] === y[field]));
+}
+
+/** What a write leaves stored where `before` was: with `only`, the other parts stay. */
+function writtenOver(before: ViewPlacement | null, next: ViewPlacement, only?: readonly PlacementPart[]): ViewPlacement {
+  const to = storedPlacement(next);
+  if (!before || !only) return to;
+  const set = only.flatMap((part) => PART_FIELDS[part]).map((field) => [field, to[field]]);
+  return { ...storedPlacement(before), ...Object.fromEntries(set) };
+}
+
+/**
+ * The view a card's stamp is kept under: the board's own for a whole write, one for each part
+ * otherwise (PlacementStamp, decision #143). A part was last written at the later of the two.
+ */
+export function stampView(viewId: string, part?: PlacementPart): string {
+  return part ? `${viewId}#${part}` : viewId;
 }
 
 export function listQuery({ kind, search = '' }: ListEntitiesFilter): SummaryQuery {
@@ -289,30 +314,48 @@ export async function checkState(tx: GraphTx, ids: readonly string[], { expect }
   if (changed.length > 0) throw new StateChangedError(changed);
 }
 
+/** `isNewer`: whether a stored stamp is one this write must not lower; null when none can be (StagedLayout.newerThan). */
 export async function putPlacements(
   tx: GraphTx,
   viewId: string,
   writes: readonly PlacementWrite[],
   stamp: number,
+  isNewer: ((stored: number) => boolean) | null,
 ): Promise<Array<ViewPlacement | null>> {
-  // Two reads and the commit, however many cards (each is an IPC call on desktop).
-  const before = await tx.getPlacements(viewId, writes.map((w) => w.entityId));
-  const placed = writes.filter((w) => w.placement).map((w) => w.entityId);
-  const existing = await tx.existingIds(placed);
+  // The cards to stamp, by the view their stamp is kept under.
+  const stamped = new Map<string, string[]>();
+  for (const w of writes) {
+    for (const view of w.placement && w.only ? w.only.map((part) => stampView(viewId, part)) : [viewId]) {
+      const ids = stamped.get(view);
+      if (ids) ids.push(w.entityId);
+      else stamped.set(view, [w.entityId]);
+    }
+  }
+  // A few reads at once and the commit, however many cards (each is an IPC call on desktop).
+  const [before, existing, stamps] = await Promise.all([
+    tx.getPlacements(viewId, writes.map((w) => w.entityId)),
+    tx.existingIds(writes.filter((w) => w.placement || w.expect !== undefined).map((w) => w.entityId)),
+    Promise.all([...stamped].map(async ([view, ids]) => ({ view, ids, stored: isNewer ? await tx.getPlacementStamps(view, ids) : null }))),
+  ]);
   const changed: string[] = [];
   for (const [i, w] of writes.entries()) {
     const check = w.expect !== undefined;
-    if (check && !samePlacement(before[i], w.expect ?? null)) changed.push(w.entityId);
-    else if (w.placement && !existing.has(w.entityId)) {
+    const only = w.placement ? w.only : undefined;
+    if (check && !samePlacement(before[i], w.expect ?? null, only)) changed.push(w.entityId);
+    else if ((w.placement || check) && !existing.has(w.entityId)) {
       if (!check) throw new EntityNotFoundError(w.entityId);
       changed.push(w.entityId);
-    }
+    } else if (only && !before[i]) changed.push(w.entityId); // only a whole write puts a card on the board
   }
   if (changed.length > 0) throw new StateChangedError(changed);
-  for (const w of writes) {
-    if (w.placement) tx.putPlacement(storedPlacement(w.placement));
+  for (const [i, w] of writes.entries()) {
+    if (w.placement) tx.putPlacement(writtenOver(before[i], w.placement, w.only));
     else await tx.deletePlacement(viewId, w.entityId);
-    tx.putPlacementStamp(viewId, w.entityId, stamp);
+  }
+  for (const { view, ids, stored } of stamps) {
+    ids.forEach((id, i) => {
+      if (!stored || !isNewer?.(stored[i])) tx.putPlacementStamp(view, id, stamp);
+    });
   }
   return before.map((p) => (p ? storedPlacement(p) : null));
 }

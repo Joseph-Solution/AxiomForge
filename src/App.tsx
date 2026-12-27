@@ -15,7 +15,7 @@ import { NO_SEARCH, type SearchOptions } from './search/searchOptions';
 import { graphStore } from './store';
 import { quoted } from './ui/entitySteps';
 import { latestRun } from './ui/latestRun';
-import { UserNotice, damagedEditsNotice } from './ui/notice';
+import { UserNotice, startNotice } from './ui/notice';
 import { SwitchIntent } from './ui/switchIntent';
 import { useKeptSetting } from './ui/useKeptSetting';
 import { useLatest } from './ui/useLatest';
@@ -177,8 +177,8 @@ export default function App() {
   useEffect(() => {
     graphStore
       .init()
-      .then(async ({ damagedEdits }) => {
-        const notice = damagedEditsNotice(damagedEdits);
+      .then(async (report) => {
+        const notice = startNotice(report);
         if (notice) reportError(notice);
         // Before the first draw, so the app never shows the editor, or another order, and then switches.
         await Promise.all([loadCenterView(), loadSort(), loadOpenFolders()]);

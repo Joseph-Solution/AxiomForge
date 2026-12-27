@@ -9,8 +9,10 @@ import { getDisplayName } from '../core/tiptap';
 import type { Entity, ViewPlacement } from '../core/types';
 import type { RecordUndo } from '../ui/undoHistory';
 import { graphStore } from '../store';
+import { StateChangedError, type PlacementPart } from '../store/interface';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
+import { UserNotice } from '../ui/notice';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
 import { BoardLayer, type BoardActions } from './BoardLayer';
@@ -82,6 +84,11 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   /** The card, label or loop that has the keyboard focus, or holds what has it. */
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const drag = useRef<Drag | null>(null);
+  /** Cards asked off the board that the loaded data still shows. */
+  const leaving = useRef(new Set<string>());
+  useEffect(() => {
+    for (const id of leaving.current) if (!data?.placements.some((p) => p.entityId === id)) leaving.current.delete(id);
+  }, [data]);
   const [menu, setMenu] = useState<BoardMenu | null>(null);
   const latest = useLatest({ onError });
 
@@ -149,13 +156,24 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     (changes: PlacementChange[], text: { label: string; what: string }, { toast = false } = {}) => {
       const written = graphStore.setPlacements(viewId!, changes);
       onUndoable(placementStep(graphStore, viewId!, changes, written, text), written, { toast });
-      return written;
+      return written.catch((error: unknown) => {
+        // Refused for a card a part write found off the board (the only thing these writes check).
+        if (!(error instanceof StateChangedError)) throw error;
+        throw new UserNotice(`A card is no longer on the board, so ${text.what} wasn’t saved.`);
+      });
     },
     [viewId, onUndoable],
   );
+  /**
+   * `placement` as a change that sets `parts` of a card the board has; one it hasn't is put there whole.
+   * Never call it for a move of a card already there: that names its part and no other.
+   */
+  const putting = (placement: ViewPlacement, parts: readonly PlacementPart[]): PlacementChange => {
+    const there = !leaving.current.has(placement.entityId) && data?.placements.some((p) => p.entityId === placement.entityId);
+    return { entityId: placement.entityId, placement, only: there ? parts : undefined };
+  };
   const save = useCallback(
-    (placement: ViewPlacement, text: { label: string; what: string }) =>
-      place([{ entityId: placement.entityId, placement }], text).catch(latest.current.onError),
+    (change: PlacementChange, text: { label: string; what: string }) => place([change], text).catch(latest.current.onError),
     [place, latest],
   );
 
@@ -199,7 +217,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const stored = data?.placements.find((p) => p.entityId === node.id);
     // Dragging an automatic hub pins it: from now on it has its own placement.
     const placement: ViewPlacement = { viewId: viewId!, entityId: node.id, x, y, width: stored?.width, height: stored?.height, styleJson: stored?.styleJson ?? '{}' };
-    place([{ entityId: node.id, placement }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
+    // A card the board has: the move sets where it is and nothing else, however old `stored` is.
+    place([{ entityId: node.id, placement, only: stored && ['at'] }], { label: `Moved “${node.label}”`, what: `the move of “${node.label}”` })
       .then(
         () =>
           setOverrides((current) =>
@@ -239,14 +258,16 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           styleJson: withHidden(loaded?.styleJson, true),
         };
         const text = { label: `Hid “${node.label}” on the board`, what: `hiding “${node.label}”` };
-        await place([{ entityId: node.id, placement }], text, { toast: true });
+        await place([putting(placement, ['style'])], text, { toast: true });
       } else {
         if (!loaded) return;
         const text = { label: `Removed “${node.label}” from the board`, what: `the removal of “${node.label}” from the board` };
+        leaving.current.add(node.id);
         await place([{ entityId: node.id, placement: null }], text, { toast: true });
       }
       dropOverride(node.id);
     } catch (e) {
+      leaving.current.delete(node.id);
       onError(e);
     }
   };
@@ -263,19 +284,20 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const kinds = new Map<string, Entity['kind']>();
     for (const { roles } of data.relations) for (const r of roles) if (r.target) kinds.set(r.targetId, r.target.kind);
     const spots = ringAround(hub, hub.hidden.length); // card top-left corners
-    const placements = hub.hidden.map((id, i) =>
-      placementAt(viewId, { id, kind: kinds.get(id) ?? 'note' }, { x: spots[i].x + CARD_W / 2, y: spots[i].y + CARD_H / 2 }),
-    );
+    const changes = hub.hidden.map((id, i) => {
+      const existing = data.placements.find((p) => p.entityId === id);
+      return putting(placementAt(viewId, { id, kind: kinds.get(id) ?? 'note' }, { x: spots[i].x + CARD_W / 2, y: spots[i].y + CARD_H / 2 }, existing), ['at', 'style']);
+    });
     // An automatic hub is pinned where it is, so it doesn't jump to the new members' centroid.
-    if (!hub.placed) placements.push({ viewId, entityId: hub.id, x: Math.round(hub.x), y: Math.round(hub.y), styleJson: '{}' });
+    if (!hub.placed) changes.push({ entityId: hub.id, placement: { viewId, entityId: hub.id, x: Math.round(hub.x), y: Math.round(hub.y), styleJson: '{}' } });
     const text = { label: `Showed the hidden members of “${hub.label}”`, what: `showing the hidden members of “${hub.label}”` };
-    place(placements.map((p) => ({ entityId: p.entityId, placement: p })), text).catch(onError);
+    place(changes, text).catch(onError);
   };
 
   /** Show an upgraded 2-node link as a hub card at its label. */
   const expand = (edge: BoardEdge, at: Point) => {
     const text = { label: `Showed “${edge.label || 'the link'}” as a hub card`, what: `showing “${edge.label || 'the link'}” as a hub card` };
-    if (viewId) void save(placementAt(viewId, { id: edge.relationId, kind: 'relation' }, at), text);
+    if (viewId) void save(putting(placementAt(viewId, { id: edge.relationId, kind: 'relation' }, at), ['at', 'style']), text);
   };
 
   // ------------------------------------------------------------ the pointer on a painted board
@@ -336,7 +358,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       const text = nodesById.get(dropped.id)?.placed
         ? { label: `Moved ${name}`, what: `the move of ${name}` }
         : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
-      void save(placementAt(viewId, dropped, toWorld(event.clientX, event.clientY), existing), text);
+      void save(putting(placementAt(viewId, dropped, toWorld(event.clientX, event.clientY), existing), ['at', 'style']), text);
     } catch (e) {
       onError(e);
     }
@@ -349,7 +371,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     const name = `“${getDisplayName(selected)}”`;
     // One hidden on this board keeps its size and style, as when it is dropped.
     const existing = data?.placements.find((p) => p.entityId === selected.id);
-    void save(placementAt(viewId, selected, at, existing), { label: `Added ${name} to the board`, what: `adding ${name} to the board` });
+    void save(putting(placementAt(viewId, selected, at, existing), ['at', 'style']), { label: `Added ${name} to the board`, what: `adding ${name} to the board` });
   };
 
   /** Show on the whiteboard, from the list (boardData.ts). What it adds is a change like any other, with its Undo. */
@@ -359,7 +381,8 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (!placement) return;
     const name = `“${request.name}”`;
     const text = hidden ? { label: `Showed ${name} on the board`, what: `showing ${name} on the board` } : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
-    place([{ entityId: request.id, placement }], text, { toast: true }).catch(onError);
+    // Shown again where it is: only its style changes.
+    place([putting(placement, ['style'])], text, { toast: true }).catch(onError);
   });
   const loaded = board !== null && viewId !== null && size !== null;
   useEffect(() => {
