@@ -16,7 +16,7 @@ import { sleep } from './cdp';
 import { ARTIFACTS, describePage, withTimeout } from './describe';
 import { EXPECTED_PROBLEMS, flows, reload, selectFlows, type Flow } from './flows';
 import { platformReports, resultTable, runFlows, summary, type Harness, type RunContext, type WindowSize } from './runner';
-import { AppStartError, launchBrowser, launchDesktop, removeWhenFree, slowDown, type Platform, type Target } from './targets';
+import { AppStartError, launchBrowser, launchDesktop, releaseAll, removeWhenFree, slowDown, type Platform, type Target } from './targets';
 
 const args = process.argv.slice(2);
 const platforms = (['browser', 'desktop'] as const).filter((p) => args.length === 0 || args.includes(p) || !args.some((a) => a === 'browser' || a === 'desktop'));
@@ -57,16 +57,19 @@ function checkedOut(): RunContext['commit'] {
 
 const context: RunContext = { commit: checkedOut(), startedAt: new Date(), windows: {} };
 
-/** Targets still running, stopped if the run is interrupted (never leave a browser on a port). */
-const running = new Set<Target>();
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
-    void Promise.all([...running].map((t) => t.stop())).finally(() => process.exit(130));
-  });
-}
-
 /** The folder made for a flow with its own launch, removed when that ends. */
 const roots = new Map<string, string>();
+
+/** An interrupted run leaves nothing behind: no browser or app, started or still starting, and no scratch folder. */
+let interrupted = false;
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    interrupted = true;
+    void releaseAll()
+      .then(() => Promise.all([...roots.values()].map((root) => removeWhenFree(root))))
+      .finally(() => process.exit(130));
+  });
+}
 async function removeRoot(own: Flow | undefined): Promise<void> {
   const root = own && roots.get(own.id);
   if (root) await removeWhenFree(root);
@@ -104,7 +107,6 @@ async function launchOwn(platform: Platform, flow: Flow): Promise<Target> {
 const harness: Harness = {
   async launch(platform, own) {
     const target = await (own ? launchOwn(platform, own) : launchShared(platform));
-    running.add(target);
     // The first launch: a flow with one of its own can start on another size.
     context.windows[platform] ??= await withTimeout(target.page.evaluate<WindowSize>('({ width: innerWidth, height: innerHeight })'), 5_000, 'the window size').catch(() => undefined);
     return target;
@@ -129,7 +131,6 @@ const harness: Harness = {
     await withTimeout(reload(target.page), 30_000, 'reload').catch(() => {});
   },
   async stop(target, own) {
-    running.delete(target);
     await target.stop();
     await removeRoot(own);
   },
@@ -138,6 +139,7 @@ const harness: Harness = {
 };
 
 const report = await runFlows(flows, selected, platforms, harness);
+if (interrupted) await new Promise(() => {}); // the signal's handler exits, when its clean-up is done
 for (const one of platformReports(flows, platforms, report, context)) writeFileSync(join(ARTIFACTS, `report-${one.platform}.json`), `${JSON.stringify(one, null, 2)}\n`);
 const { text, exitCode } = summary(report, selected);
 console.log(`\n${resultTable(report, selected)}\n\n${text}`);

@@ -19,7 +19,10 @@ function newProfile() {
   return { staging: { storage: staging, key: 'axiomforge:staged:sqlite' }, open: () => new TauriSqliteStore(openRustDatabase(path), { staging }) };
 }
 
-describeStoreContract({ name: 'TauriSqliteStore', newProfile });
+/** In memory: the same Rust code and schema, with no file to create, or to sync to disk on close. */
+const newThrowaway = () => new TauriSqliteStore(openRustDatabase(':memory:'), { staging: memoryKeyValue() });
+
+describeStoreContract({ name: 'TauriSqliteStore', newProfile, newThrowaway });
 
 describe('TauriSqliteStore: concurrent writers on one database', () => {
   test('a write computed from a stale snapshot is recomputed, not lost', async () => {

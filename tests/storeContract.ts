@@ -51,6 +51,11 @@ export interface StoreHarness {
    * `staging`: where those stores keep what they stage, and under which key.
    */
   newProfile(): { open(): StoreUnderTest; staging: { storage: SyncKeyValue; key: string } };
+  /**
+   * A store on an empty database that lasts only while it is open, for a test that makes hundreds of them
+   * and never reloads one. Without it, `newProfile()` serves.
+   */
+  newThrowaway?(): StoreUnderTest;
 }
 
 /** Lets the change feed announce: it fires after commit, outside the write's call stack. */
@@ -131,6 +136,12 @@ function sameOrder({ placements, entities, relations }: BoardContents) {
 export function describeStoreContract(harness: StoreHarness): void {
   const newStore = async (): Promise<StoreUnderTest> => {
     const store = harness.newProfile().open();
+    await store.init();
+    return store;
+  };
+
+  const throwawayStore = async (): Promise<StoreUnderTest> => {
+    const store = harness.newThrowaway?.() ?? harness.newProfile().open();
     await store.init();
     return store;
   };
@@ -1372,7 +1383,7 @@ export function describeStoreContract(harness: StoreHarness): void {
               await store.saveContent(id, textDoc([...(await chips()), textNode(`n${i}`)], [...(await chips()), textNode('below')]));
             }
             // Restoring a backup derives every body from all the rows at once.
-            const fresh = await newStore();
+            const fresh = await throwawayStore();
             await fresh.restoreGraph(await store.exportGraph());
             const texts = async (from: IGraphStore) =>
               (await from.listEntities({ includeDeleted: true })).filter((e) => e.kind === 'note').map((e) => [e.id, e.plainText]).sort();
