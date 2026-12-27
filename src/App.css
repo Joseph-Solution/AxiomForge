@@ -2065,10 +2065,25 @@ button:disabled {
   color: var(--danger);
 }
 
+/* The zoom, set on .canvas-world. Not inherited: inherited by every card, each zoom step restyled them all. What
+   reads it asks for it: the pieces of a painted board (few), and the card in use with its handle. */
+@property --zoom {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+
+.canvas-world.far *,
+.board-node:is(:hover, :focus-within),
+.board-node:is(:hover, :focus-within) > .node-resize {
+  --zoom: inherit;
+}
+
 /* The handle: the same size on the screen at any zoom, and mostly outside the card. Under 25% it shrinks
-   with the board, or it would cover the whole of a small card. */
+   with the board, or it would cover the whole of a small card. It takes a press only while it is shown. */
 .node-resize {
-  --px: calc(1px / max(var(--zoom, 1), 0.25));
+  --px: calc(1px / max(var(--zoom), 0.25));
+  pointer-events: none;
   position: absolute;
   right: calc(-11 * var(--px));
   bottom: calc(-11 * var(--px));
@@ -2090,6 +2105,7 @@ button:disabled {
 .board-node:hover .node-resize,
 .board-node:focus-within .node-resize {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .edge-label,

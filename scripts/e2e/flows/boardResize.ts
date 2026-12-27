@@ -31,8 +31,11 @@ const zoomOf = (page: Page) => page.evaluate<number>(`new DOMMatrix(getComputedS
 const isBox = (page: Page, name: string, box: Box, what: string) =>
   eventually(() => boxOf(page, name), (now) => now.x === box.x && now.y === box.y && now.w === box.w && now.h === box.h, (now) => `${what}: ${name} is ${JSON.stringify(now)}, not ${JSON.stringify(box)}`);
 
+/** Puts the pointer on a card: its handle is then shown, and as large on the screen as at any zoom. */
+const over = async (page: Page, name: string) => page.mouse('mouseMoved', await gripOn(page, name), { button: 'none' });
 /** The middle of a card's handle, which must be what is there. */
 async function handleAt(page: Page, name: string): Promise<Point> {
+  await over(page, name);
   const r = await rectOf(page, handle(name));
   const spot = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
   const hit = await page.evaluate<string>(`((e) => (e?.matches('.node-resize') ? e.closest('.board-node').getAttribute('aria-label') : (e?.className ?? 'nothing')))(document.elementFromPoint(${spot.x}, ${spot.y}))`);
@@ -185,6 +188,7 @@ async function limits({ page }: Target): Promise<void> {
   const least = await resize(page, C, { x: -900, y: -900 }, 'a drag far inward');
   expect(least.w === 120 && least.h === 44, `the smallest card is ${least.w} x ${least.h}`);
   // The handle and × of the smallest card are both there to be pressed, apart from each other.
+  await over(page, C);
   const [cross, grip] = [await rectOf(page, `${node(C)} .node-remove`), await rectOf(page, handle(C))];
   expect(cross.y + cross.h <= grip.y, `× and the handle overlap: ${JSON.stringify([cross, grip])}`);
   await undo(page);
@@ -327,6 +331,7 @@ async function zoomed({ page }: Target): Promise<void> {
     await page.click('.zoom-level');
     await bring(page, k === 2 ? at(60, 150) : at(0, 0));
     await zoomTo(page, k, k === 2 ? at(60, 150) : at(0, 0));
+    await over(page, C);
     const [card, grip] = [await rectOf(page, node(C)), await rectOf(page, handle(C))];
     expect(Math.abs(grip.w - 18) < 1 && Math.abs(grip.h - 18) < 1, `at ${k} the handle is ${grip.w} x ${grip.h} on the screen`);
     const covered = (card.x + card.w - grip.x) * (card.y + card.h - grip.y);
@@ -354,6 +359,9 @@ async function painted({ page }: Target): Promise<void> {
   await page.mouse('mouseMoved', await past(), { button: 'none' });
   await page.waitFor(`!!document.querySelector('${node(ONE.name)}')`, 'the card under the pointer, past its default size');
   expect((await page.evaluate<string>(`getComputedStyle(document.querySelector('${handle(ONE.name)}')).display`)) === 'none', 'a card of a painted board has a handle');
+  // Its outline there is as wide on the screen at any zoom: the card is told the zoom.
+  const outline = (await page.evaluate<number>(`parseFloat(getComputedStyle(document.querySelector('${node(ONE.name)}')).outlineWidth)`)) * (await zoomOf(page));
+  expect(Math.abs(outline - 2) < 0.5, `the outline of a card of a painted board is ${outline} px on the screen`);
   await undo(page);
   await eventually(async () => paintedAt(page, await past()), (c) => c.endsWith(',0'), (c) => `the undo left the card painted large: ${c}`);
   expect(start.w === 200, 'the card did not start at the default size');
