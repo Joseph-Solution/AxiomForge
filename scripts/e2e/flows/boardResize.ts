@@ -341,7 +341,7 @@ async function zoomed({ page }: Target): Promise<void> {
 
 /** A painted board has no handle, and paints and points at a card in its own size. */
 async function painted({ page }: Target): Promise<void> {
-  await bring(page, ONE.at);
+  await bring(page, { x: ONE.at.x + 200, y: ONE.at.y + 76 }); // the handle in the middle, on a narrow window too
   const start = await boxOf(page, ONE.name);
   const larger = await resize(page, ONE.name, { x: 150, y: 100 }, 'on a large board');
   await page.click('.zoom-controls button', 'Fit');
