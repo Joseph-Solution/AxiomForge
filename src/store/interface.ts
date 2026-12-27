@@ -63,7 +63,7 @@ export interface ListEntitiesFilter {
 }
 
 export interface ListSummariesFilter extends Pick<ListEntitiesFilter, 'kind' | 'search'> {
-  /** Leave out plain `[[ ]]` links, until they are upgraded (lifecycle-rules.md): their notes show them. */
+  /** Leave out bare links (decision #80, #152): inline `[[ ]]` links and unnamed 2-slot source/target relations. */
   skipBareLinks?: boolean;
   /** Where `search` looks; unset: in both. An untitled entity's first line is its title, and its text too. */
   searchIn?: SearchIn;
@@ -625,6 +625,8 @@ export interface IGraphStore {
   restoreLink(removed: RemovedLink): Promise<void>;
   /** All slots of a relation, ordered by sortOrder. */
   getRelationRoles(relationId: string): Promise<RoleWithTarget[]>;
+  /** Relations by id (deleted ones too) with their slots and members, in one read. */
+  getRelations(ids: readonly string[]): Promise<EntityRelationsResult[]>;
   /** Active relations in which the entity holds at least one slot. */
   getEntityRelations(entityId: string): Promise<EntityRelationsResult[]>;
 

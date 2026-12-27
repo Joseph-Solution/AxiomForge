@@ -17,7 +17,7 @@ mod search;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub use schema::SCHEMA_VERSION;
 
@@ -245,9 +245,9 @@ pub enum Request {
         kind: Option<String>,
         #[serde(default)]
         terms: Vec<String>,
-        /// Leave out entities whose `link_origin` is 'inline'.
+        /// Leave out bare links (inline links, and explicit unnamed 2-slot source/target links to a whole note or relation).
         #[serde(default)]
-        skip_inline: bool,
+        skip_bare_links: bool,
         /// Where the terms must appear.
         #[serde(default)]
         search_in: search::SearchIn,
@@ -421,6 +421,27 @@ fn is_blank(title: &str) -> bool {
 fn summary_line(title: Option<&str>, plain_text: &str) -> Option<String> {
     let blank = title.unwrap_or("").chars().all(|c| c.is_whitespace() || c == '\u{feff}');
     blank.then(|| plain_text.split('\n').next().unwrap_or("").chars().take(SUMMARY_LINE_MAX).collect())
+}
+
+/// Candidate relations with exactly two slots (`source` and `target`) to a whole note or relation (`hasBareLinkSlots`).
+fn bare_explicit_ids(tx: &Transaction, candidates: &[String]) -> Result<HashSet<String>> {
+    let wanted: HashSet<&str> = candidates.iter().map(String::as_str).collect();
+    let mut masks: HashMap<String, u8> = HashMap::with_capacity(candidates.len());
+    let scan_all = candidates.len() >= 1000;
+    let sql = if scan_all { "SELECT relation_id, role_name, target_block_id FROM relation_roles" }
+        else { "SELECT relation_id, role_name, target_block_id FROM relation_roles WHERE relation_id IN (SELECT value FROM json_each(?1))" };
+    let mut stmt = tx.prepare_cached(sql)?;
+    let json = (!scan_all).then(|| serde_json::to_string(candidates)).transpose()?;
+    let mut rows = match &json { Some(j) => stmt.query(params![j])?, None => stmt.query([])? };
+    while let Some(row) = rows.next()? {
+        let rel_id = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        if !wanted.contains(rel_id) { continue; }
+        let (role, block) = (row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?, row.get_ref(2)?.as_str_or_null().map_err(rusqlite::Error::from)?);
+        let bit = if block.is_some_and(|b| !b.is_empty()) { 4 } else if role == "source" { 1 } else if role == "target" { 2 } else { 4 };
+        let entry = masks.entry(rel_id.to_owned()).or_insert(0);
+        *entry |= if (*entry & bit) != 0 { 4 } else { bit };
+    }
+    Ok(masks.into_iter().filter_map(|(id, mask)| (mask == 3).then_some(id)).collect())
 }
 
 #[derive(Debug)]
@@ -844,7 +865,7 @@ fn read_request(tx: &Transaction, request: Request) -> Result<String> {
             let listed: Vec<ListedEntity> = rows.iter().filter(matches).map(ListedEntity::from).collect();
             serde_json::to_string(&listed)?
         }
-        Request::ListSummaries { kind, terms, skip_inline, search_in, dates, with_text } => {
+        Request::ListSummaries { kind, terms, skip_bare_links, search_in, dates, with_text } => {
             let candidates = search::candidates(&terms);
             let mut named = candidates.params();
             named.push((":kind", &kind));
@@ -865,11 +886,12 @@ fn read_request(tx: &Transaction, request: Request) -> Result<String> {
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT e.id, e.kind, e.title, e.created_at, e.updated_at, e.pinned_at, e.plain_text, e.folder_id FROM entities e \
                  WHERE (:kind IS NULL OR e.kind = :kind) AND e.deleted_at IS NULL{}{dated}{}",
-                if skip_inline { " AND e.link_origin IS NOT 'inline'" } else { "" },
+                if skip_bare_links { " AND e.link_origin IS NOT 'inline'" } else { "" },
                 candidates.condition(),
             ))?;
             let mut rows = stmt.query(named.as_slice())?;
             let mut listed: Vec<SummaryRow> = Vec::new();
+            let mut bare_candidates: Vec<String> = Vec::new();
             while let Some(row) = rows.next()? {
                 let title: Option<String> = row.get(2)?;
                 let plain_text = row.get_ref(6)?.as_str().map_err(rusqlite::Error::from)?;
@@ -887,6 +909,14 @@ fn read_request(tx: &Transaction, request: Request) -> Result<String> {
                     pinned_at: row.get(5)?,
                     folder_id: row.get(7)?,
                 });
+                let added = listed.last().unwrap();
+                if skip_bare_links && added.kind == "relation" && is_blank(added.title.as_deref().unwrap_or("")) && is_blank(plain_text) {
+                    bare_candidates.push(added.id.clone());
+                }
+            }
+            if !bare_candidates.is_empty() {
+                let bare = bare_explicit_ids(tx, &bare_candidates)?;
+                listed.retain(|row| !bare.contains(&row.id));
             }
             listed.sort_unstable_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
             serde_json::to_string(&listed)?

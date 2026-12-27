@@ -14,6 +14,8 @@ interface EntityEditorProps {
   entity: Entity;
   autofocus?: boolean;
   compact?: boolean;
+  /** Optional override for the title input placeholder (display-only, never saved). */
+  titlePlaceholder?: string;
   onError: (error: unknown) => void;
   onOpenLink: (link: OpenLinkDetail) => void;
   /** Show one block of the body (a block link was opened). */
@@ -24,7 +26,7 @@ interface EntityEditorProps {
   onEdit?: () => void;
 }
 
-export function EntityEditor({ entity, autofocus = false, compact = false, onError, onOpenLink, reveal = null, onMove, onEdit }: EntityEditorProps) {
+export function EntityEditor({ entity, autofocus = false, compact = false, titlePlaceholder, onError, onOpenLink, reveal = null, onMove, onEdit }: EntityEditorProps) {
   const entityId = entity.id;
   const [title, setTitle] = useState(entity.title ?? '');
   const titleRef = useLatest(title);
@@ -58,7 +60,7 @@ export function EntityEditor({ entity, autofocus = false, compact = false, onErr
       <input
         className={compact ? 'title-input compact' : 'title-input'}
         value={title}
-        placeholder={isRelation ? 'Relation title (e.g. “supports”)' : 'Title (optional)'}
+        placeholder={titlePlaceholder ?? (isRelation ? 'Relation title (e.g. “supports”)' : 'Title (optional)')}
         aria-label={isRelation ? 'Relation title' : 'Title'}
         onChange={(e) => {
           onEdit?.();

@@ -2,8 +2,9 @@
 // GraphStore (decision #48). Schema and migrations: docs/architecture/data-model.md (IndexedDB mirror).
 
 import Dexie, { type Table, type Transaction } from 'dexie';
+import { hasBareLinkSlots, isBareLinkCandidate } from '../core/bareLink';
 import { extractChips } from '../core/tiptap';
-import { ROLE_SOURCE, type Folder, type RelationRole, type View, type ViewPlacement } from '../core/types';
+import { ROLE_SOURCE, type EntityKind, type Folder, type RelationRole, type View, type ViewPlacement } from '../core/types';
 import {
   filterListed,
   holdsTerms,
@@ -253,17 +254,27 @@ function readerOf({ entities, summaries, roles, views, placements, placementStam
       }
     },
     listEntities: async (query) => (await scan(query)).map(toEntity),
-    listSummaries: async ({ kind, terms, skipInline, searchIn, dates, withText }) => {
+    listSummaries: async ({ kind, terms, skipBareLinks, searchIn, dates, withText }) => {
+      const bareIds = async (list: ReadonlyArray<{ id: string; kind: EntityKind; title?: string | null; firstLine?: string | null; plainText?: string; inline?: boolean }>) => {
+        const ids = list.filter((r) => isBareLinkCandidate({ kind: r.kind, title: r.title, text: r.plainText ?? r.firstLine, linkOrigin: r.inline ? 'inline' : 'explicit' })).map((r) => r.id);
+        if (ids.length === 0) return null;
+        const byRel = new Map<string, RelationRole[]>();
+        for (const r of ids.length * 60 > (await roles.count()) ? await roles.toArray() : await roles.where('relationId').anyOf(ids).toArray()) {
+          (byRel.get(r.relationId) ?? byRel.set(r.relationId, []).get(r.relationId)!).push(r);
+        }
+        return new Set(ids.filter((id) => hasBareLinkSlots(byRel.get(id) ?? [])));
+      };
       // Only the full rows have the bodies' text. The light ones have the names.
       if (withText || (terms.length > 0 && searchIn !== 'title')) {
-        const rows = (await scan({ kind, terms, searchIn, dates, includeDeleted: false })).filter((row) => !(skipInline && isInline(row)));
-        return rows.map((row) => (withText ? { ...toSummaryRow(row), text: row.plainText } : toSummaryRow(row)));
+        const rows = (await scan({ kind, terms, searchIn, dates, includeDeleted: false })).filter((row) => !(skipBareLinks && isInline(row)));
+        const bare = skipBareLinks ? await bareIds(rows) : null;
+        return (bare?.size ? rows.filter((row) => !bare.has(row.id)) : rows).map((row) => (withText ? { ...toSummaryRow(row), text: row.plainText } : toSummaryRow(row)));
       }
-      const rows = await summaries.toArray();
-      return rows
-        .filter((row) => !row.deleted && (!kind || row.kind === kind) && !(skipInline && row.inline) && inDates(row, dates))
-        .filter((row) => terms.length === 0 || holdsTerms(row.title ?? row.firstLine ?? '', terms))
-        .sort(newestFirst);
+      const rows = (await summaries.toArray())
+        .filter((row) => !row.deleted && (!kind || row.kind === kind) && !(skipBareLinks && row.inline) && inDates(row, dates))
+        .filter((row) => terms.length === 0 || holdsTerms(row.title ?? row.firstLine ?? '', terms));
+      const bare = skipBareLinks ? await bareIds(rows) : null;
+      return (bare?.size ? rows.filter((row) => !bare.has(row.id)) : rows).sort(newestFirst);
     },
     getRole: async (id) => (await roles.get(id)) ?? null,
     queryRoles: (query) =>

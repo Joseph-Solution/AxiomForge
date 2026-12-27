@@ -493,7 +493,7 @@ export const linkingAndPasteFlows: Flow[] = [
   },
   {
     id: 'F43',
-    name: 'a plain link has a row under Relations, not under All; once it has a title, All shows it too',
+    name: 'bare links (inline or explicit) stay out of All and show as "Alpha → Beta" in Relations, following renames',
     platforms: BOTH,
     async run({ page }) {
       const filter = (name: string) => page.click('[aria-label="Filter by kind"] button', name);
@@ -516,15 +516,77 @@ export const linkingAndPasteFlows: Flow[] = [
       const linked = await eventually(counts, (c) => c.relations === before.relations + 1, (c) => `Relations went from ${before.relations} to ${c.relations} rows`);
       expect(linked.all === before.all, `the link took All from ${before.all} to ${linked.all} rows`);
 
+      await filter('Relations');
+      await page.waitFor(listHas('E2E Plain host → E2E Plain target'), 'the bare link named from its ends under Relations');
+      // Dragging an inferred row hands over the store summary ("Untitled Relation"), never the displayed arrow name.
+      const dragged = await page.evaluate<{ text: string; name: string }>(`(() => {
+        const btn = [...document.querySelectorAll('.entity-row')].find((b) => b.querySelector('.entity-name')?.textContent === 'E2E Plain host → E2E Plain target');
+        const dt = new DataTransfer();
+        btn.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        const raw = dt.getData('application/x-axiomforge-entity');
+        return { text: dt.getData('text/plain'), name: raw ? JSON.parse(raw).name : '' };
+      })()`);
+      expect(dragged.text === 'Untitled Relation' && dragged.name === 'Untitled Relation', `dragged bare link carried ${JSON.stringify(dragged)}`);
+      await filter('All');
+
       await page.click(`${EDITOR} .relation-chip`, 'E2E Plain target');
       await page.waitFor(`!!document.querySelector('.inspector-pane .title-input')`, 'the link in the Inspector');
+      await page.waitFor(
+        `(() => { const el = document.querySelector('.inspector-pane .title-input'); return el?.value === '' && el?.placeholder === 'E2E Plain host → E2E Plain target'; })()`,
+        'empty title input with link-name placeholder in Inspector',
+      );
       await page.click('.inspector-pane .title-input');
       await page.type('E2E plainly supports');
       await page.waitFor(listHas('E2E plainly supports'), 'the titled link under All');
+
+      // Clearing the title leaves an explicit bare link: it leaves All again and shows its ends in Relations.
+      await page.click('.inspector-pane .title-input');
+      await page.press('a', CTRL);
+      await page.press('Backspace');
+      await sleep(SAVE_MS);
+      const stripped = await eventually(counts, (c) => c.all === before.all, (c) => `explicit bare link stayed in All (${c.all} vs ${before.all})`);
+      expect(stripped.relations === before.relations + 1, `Relations changed from ${before.relations + 1} to ${stripped.relations}`);
+
+      // Renaming a note updates the visible relation row in Relations at once without switching tabs.
+      await filter('Relations');
+      await page.waitFor(listHas('E2E Plain host → E2E Plain target'), 'explicit bare link named from its ends');
+      await page.click('.editor-pane .title-input');
+      await page.press('a', CTRL);
+      await page.type('E2E Plain renamed');
+      await page.waitFor(listHas('E2E Plain renamed → E2E Plain target'), 'relation row updated live after rename');
+
+      // Leaving Relations drops held names: renaming while on Notes never flashes the stale name on return.
+      await filter('Notes');
+      await sleep(200);
+      await page.click('.editor-pane .title-input');
+      await page.press('a', CTRL);
+      await page.type('E2E Plain fresh');
+      await sleep(SAVE_MS);
+      await page.evaluate(`(() => {
+        window.__seenRelNames = [];
+        const ul = document.querySelector('.entity-list ul');
+        const record = () => { for (const el of ul.querySelectorAll('.entity-name')) window.__seenRelNames.push(el.textContent); };
+        window.__relObs = new MutationObserver(record);
+        window.__relObs.observe(ul, { childList: true, subtree: true, characterData: true });
+      })()`);
+      await filter('Relations');
+      await page.waitFor(listHas('E2E Plain fresh → E2E Plain target'), 'fresh relation name after returning from Notes');
+      const seen = await page.evaluate<string[]>(`(() => { window.__relObs?.disconnect(); return window.__seenRelNames; })()`);
+      expect(!seen.includes('E2E Plain renamed → E2E Plain target'), `stale cached name flashed on return: ${JSON.stringify(seen)}`);
+
+      // Re-title it for the reload check, and verify "+ Relation" stays in All as Untitled Relation after reload too.
+      await filter('All');
+      await page.click(`${EDITOR} .relation-chip`, 'E2E Plain target');
+      await page.waitFor(`!!document.querySelector('.inspector-pane .title-input')`, 'the link in the Inspector again');
+      await page.click('.inspector-pane .title-input');
+      await page.type('E2E plainly supports');
+      await page.waitFor(listHas('E2E plainly supports'), 're-titled link under All');
       await page.click('button', '+ Relation');
       await eventually(() => page.evaluate<number>(LIST_COUNT), (n) => n === before.all + 2, (n) => `a new relation: ${n} rows under All, not ${before.all + 2}`);
+      await page.waitFor(listHas('Untitled Relation'), 'empty + Relation stays Untitled Relation in All');
       await reload(page);
       await page.waitFor(listHas('E2E plainly supports'), 'the titled link after a reload');
+      await page.waitFor(listHas('Untitled Relation'), 'empty + Relation in All after a reload');
     },
   },
   {

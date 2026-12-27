@@ -656,6 +656,14 @@ export class GraphStore implements IGraphStore {
     return rolesWithTargets(rows.roles, rows.entities.map(toEntity)).get(relationId) ?? [];
   }
 
+  async getRelations(ids: readonly string[]): Promise<EntityRelationsResult[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.read((tx) => tx.queryRelations({ ids }));
+    const byId = new Map(rows.entities.map((row) => [row.id, toEntity(row)]));
+    const roles = rolesWithTargets(rows.roles, [...byId.values()]);
+    return rows.relationIds.flatMap((id) => (byId.has(id) ? [{ relation: byId.get(id)!, roles: roles.get(id) ?? [] }] : []));
+  }
+
   async getEntityRelations(entityId: string): Promise<EntityRelationsResult[]> {
     const rows = await this.read((tx) => tx.queryRelations({ memberIds: [entityId] }));
     const found = new Set(rows.relationIds);

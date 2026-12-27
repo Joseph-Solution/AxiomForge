@@ -115,8 +115,7 @@ export function listQuery({ kind, search = '' }: ListEntitiesFilter): SummaryQue
 export function summaryQuery({ skipBareLinks, searchIn, dates, ...filter }: ListSummariesFilter): SummaryQuery {
   return {
     ...listQuery(filter),
-    // An upgraded link is promoted to 'explicit' by the write that upgrades it, so 'inline' means bare.
-    ...(skipBareLinks ? { skipInline: true } : {}),
+    ...(skipBareLinks ? { skipBareLinks: true } : {}),
     ...(searchIn ? { searchIn } : {}),
     ...(dates ? { dates } : {}),
   };

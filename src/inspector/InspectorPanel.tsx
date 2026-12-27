@@ -11,6 +11,7 @@ import { graphStore, type EntityRelationsResult, type RoleWithTarget } from '../
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { ConnectionsList } from './ConnectionsList';
 import { relationModeLabel } from './connections';
+import { listRelationName } from '../list/relationNames';
 import type { RecordUndo } from '../ui/undoHistory';
 import { RelationMembers } from './RelationMembers';
 
@@ -126,6 +127,8 @@ function RelationView(props: RelationViewProps) {
   const { relation, roles, editable, onOpen, onOpenInEditor, onOpenLink, onError, onUndoable, EntityEditor, retryEntityEditor, onEdit } = props;
   const edited = useCallback(() => onEdit(relation.id), [onEdit, relation.id]);
   const deleted = relation.deletedAt != null;
+  const inferred = !relation.title?.trim() && !relation.plainText?.trim() ? listRelationName(relation, roles) : null;
+  const titlePlaceholder = inferred && inferred !== 'Untitled Relation' ? inferred : undefined;
   return (
     <div className="relation-view">
       <div className="editor-meta">
@@ -142,7 +145,7 @@ function RelationView(props: RelationViewProps) {
           {editable && (
             <div className="inspector-editor">
               <LazyBoundary key={relation.id} compact fallback={<p className="muted small">Loading…</p>} onError={onError} onRetry={retryEntityEditor}>
-                <EntityEditor key={relation.id} id={relation.id} copy={relation} onError={onError} onOpenLink={onOpenLink} onEdit={edited} />
+                <EntityEditor key={relation.id} id={relation.id} copy={relation} titlePlaceholder={titlePlaceholder} onError={onError} onOpenLink={onOpenLink} onEdit={edited} />
               </LazyBoundary>
               <button className="link-button small" onClick={() => onOpenInEditor(relation.id)}>
                 Open in editor ↗

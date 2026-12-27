@@ -52,8 +52,8 @@ export interface ListQuery {
   terms: string[];
 }
 export interface SummaryQuery extends Omit<ListQuery, 'includeDeleted'> {
-  /** Leave out entities whose linkOrigin is 'inline'. */
-  skipInline?: boolean;
+  /** Leave out bare links (inline links, and explicit unnamed 2-slot source/target links to a whole note or relation). */
+  skipBareLinks?: boolean;
   /** Where the terms must appear; unset: in the title or the text, each in either. */
   searchIn?: SearchIn;
   dates?: DateRange;
