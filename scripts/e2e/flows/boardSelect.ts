@@ -52,7 +52,13 @@ async function plain(page: Page, selected: string, what: string, outlined = sele
   );
 }
 
-const click = (page: Page, name: string, modifiers = 0) => page.click(node(name), undefined, { modifiers });
+/** Clicks the middle of a card, which must be what is there: on a narrow window a panned card can be under the list. */
+async function click(page: Page, name: string, modifiers = 0): Promise<void> {
+  const spot = await page.center(node(name));
+  const hit = await page.evaluate<string | null>(`document.elementFromPoint(${spot.x}, ${spot.y})?.closest('.board-node')?.getAttribute('aria-label') ?? null`);
+  expect(hit === name, `a click for ${name} would land on ${hit ?? 'something else'}`);
+  await page.clickAt(spot, { modifiers });
+}
 const focus = (page: Page, name: string) => page.evaluate(`document.querySelector(${JSON.stringify(node(name))}).focus()`);
 const placeOf = (page: Page, name: string) => page.evaluate<string>(`(({ style }) => style.left + ' ' + style.top)(document.querySelector(${JSON.stringify(node(name))}))`);
 /** A spot of the board with nothing on it, below the cards brought to the middle. */
@@ -93,10 +99,16 @@ async function withOwnCards({ page, platform }: Target, check: () => Promise<voi
   try {
     await reload(page);
     await showWhiteboard(page);
+    // About 70%, so that all of it is in view on the narrowest window: there the board is under 400 px wide.
     await page.click('.zoom-level');
+    for (let i = 0; i < 2; i++) await page.click('.zoom-controls button[aria-label="Zoom out"]');
     await bring(page, ORIGIN);
     await check();
   } finally {
+    // At 100% again, for the flows after this one: the zoom is kept.
+    await showWhiteboard(page);
+    await page.click('.zoom-level');
+    await sleep(SAVE_MS);
     await showEditor(page);
     await writeRows(page, rows, true);
     await reload(page);
