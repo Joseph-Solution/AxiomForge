@@ -323,6 +323,27 @@ async function onTheWay({ page, platform }: Target): Promise<void> {
   await undo(page);
   await undo(page);
   await linksAre(page, before, 'their undo');
+
+  // The group ends at once, as with a link chosen by name, and a group chosen while the link is being saved stays.
+  await sleep(SAVE_MS);
+  await select(page, A);
+  await click(page, B, CTRL);
+  const release = await holdWrites(page, platform);
+  try {
+    await drag(page, A, SMALL);
+    await eventually(() => selectionSays(page), (says) => says === '', (says) => `a drag didn’t end the group at once: ${says}`);
+    await click(page, B, CTRL);
+    await click(page, SMALL, CTRL);
+    await eventually(() => selectionSays(page), (says) => says !== '', () => 'no group was made while the write was held');
+  } finally {
+    await release();
+  }
+  await linksAre(page, before + 1, 'a link saved after a group was chosen');
+  await sleep(300);
+  expect((await selectionSays(page)) !== '', 'the link’s arrival ended a group chosen since');
+  await page.press('Escape');
+  await undo(page);
+  await linksAre(page, before, 'its undo');
 }
 
 /** A finger: a tap, a tap on the handle, a drag, and a second finger on the empty board. */
