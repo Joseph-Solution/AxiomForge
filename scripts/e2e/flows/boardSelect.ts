@@ -85,7 +85,8 @@ export async function makeGroup(page: Page): Promise<void> {
   await grouped(page, [A, B], 'Ctrl+click on a second card');
 }
 
-export async function withOwnCards({ page, platform }: Target, check: () => Promise<void>, more: { id: string; title: string; at?: { x: number; y: number } }[] = []): Promise<void> {
+/** `more`: cards of the flow's own, with this text, and with `loop` a link from the card to itself. */
+export async function withOwnCards({ page, platform }: Target, check: () => Promise<void>, more: { id: string; title: string; at?: { x: number; y: number }; text?: string; loop?: boolean }[] = []): Promise<void> {
   const viewId = await page.evaluate<string>(VIEW_ID[platform]);
   const { entities: [like], placements: [place] } = boardRows(viewId, 1);
   const now = Date.now();
@@ -98,9 +99,12 @@ export async function withOwnCards({ page, platform }: Target, check: () => Prom
     placements: PLACES.map((spot, n) => ({ ...place, entityId: `e2e-f95-${n}`, ...spot })),
     roles: [...roles(HUB_ID, [0, 1, 2], ['one', 'two', 'three']), ...roles(LINK_ID, [0, 2], ['source', 'target'])],
   };
-  for (const { id, title, at: spot } of more) {
-    rows.entities.push(made(id, title));
+  for (const { id, title, at: spot, text = '', loop } of more) {
+    rows.entities.push(made(id, title, { plainText: text }));
     if (spot) rows.placements.push({ ...place, entityId: id, ...spot });
+    if (!loop) continue;
+    rows.entities.push(relation(`${id}-loop`, ''));
+    rows.roles.push(...['source', 'target'].map((roleName, slot) => ({ id: `${id}-loop-${slot}`, relationId: `${id}-loop`, targetId: id, targetBlockId: null, roleName, sortOrder: slot })));
   }
   await showEditor(page);
   await writeRows(page, rows);

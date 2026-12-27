@@ -4,18 +4,19 @@
 import type { MenuItem } from '../ui/menu';
 import type { Board, BoardEdge, BoardLoop, BoardNode } from './board';
 
-export type NodeAction = 'open' | 'inspect' | 'show-hidden' | 'remove' | 'delete';
+export type NodeAction = 'open' | 'inspect' | 'show-hidden' | 'default-size' | 'remove' | 'delete';
 export type GroupAction = 'remove' | 'clear';
 export type LineAction = 'inspect' | 'open' | 'expand';
 export type SpaceAction = 'add' | 'fit' | 'reset-zoom';
 
 /** A card or a hub. */
-export function nodeMenu({ entity, hidden, placed, hideOnRemove }: Pick<BoardNode, 'hidden' | 'placed' | 'hideOnRemove'> & { entity: Pick<BoardNode['entity'], 'kind'> }): Array<MenuItem<NodeAction>> {
+export function nodeMenu({ entity, hidden, placed, hideOnRemove, sized }: Pick<BoardNode, 'hidden' | 'placed' | 'hideOnRemove' | 'sized'> & { entity: Pick<BoardNode['entity'], 'kind'> }): Array<MenuItem<NodeAction>> {
   const items: Array<MenuItem<NodeAction>> = [
     { action: 'open', label: 'Open' },
     { action: 'inspect', label: 'Show in the Inspector', hint: 'Enter' },
   ];
   if (hidden.length > 0) items.push({ action: 'show-hidden', label: hidden.length === 1 ? 'Show the hidden member' : `Show the ${hidden.length} hidden members` });
+  if (sized) items.push({ action: 'default-size', label: 'Default size' });
   if (placed || hideOnRemove) items.push({ action: 'remove', label: hideOnRemove ? 'Hide on the board' : 'Remove from the board', hint: 'Del', separated: true });
   items.push({ action: 'delete', label: entity.kind === 'relation' ? 'Delete the relation' : 'Delete the note', danger: true, separated: true });
   return items;

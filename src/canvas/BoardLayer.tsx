@@ -3,9 +3,9 @@
 // (docs/architecture/canvas.md#large-boards). The rules are in board.ts; what happens on a click or
 // a drag, in Whiteboard.tsx.
 
-import { memo, useMemo, type KeyboardEvent, type PointerEvent } from 'react';
+import { memo, useMemo, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { BoardEntity } from '../store/interface';
-import { loopGeometry, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
+import { loopGeometry, snippetLines, type BoardEdge, type BoardLoop, type BoardNode, type EdgeGeometry, type Point } from './board';
 import { togglesGroup } from './selection';
 import type { DrawnBoard } from './visibleBoard';
 
@@ -32,10 +32,12 @@ interface BoardLayerProps {
   menuId: string | null;
   /** Over a painted board (FarLayer.tsx): too small to read, so what is pointed at says its name. */
   far: boolean;
+  /** The root's text size in px, which the lines on a card go with. */
+  font: number;
   actions: BoardActions;
 }
 
-export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, actions }: BoardLayerProps) {
+export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, menuId, far, font, actions }: BoardLayerProps) {
   const highlighted = (id: string) => outlined.has(id);
   return (
     <>
@@ -59,7 +61,7 @@ export const BoardLayer = memo(function BoardLayer({ drawn, outlined, members, m
         <LoopLabel key={loop.id} loop={loop} node={node} active={highlighted(loop.relationId)} asked={loop.id === menuId} far={far} actions={actions} />
       ))}
       {drawn.nodes.map((node) => (
-        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} actions={actions} />
+        <NodeView key={node.id} node={node} active={highlighted(node.id)} pressed={members.has(node.id) || undefined} asked={node.id === menuId} far={far} font={font} actions={actions} />
       ))}
     </>
   );
@@ -122,7 +124,7 @@ const LoopLabel = memo(function LoopLabel({ loop, node, active, asked, far, acti
   );
 });
 
-const NodeView = memo(function NodeView({ node, active, pressed, asked, far, actions }: { node: BoardNode; active: boolean; pressed?: boolean; asked: boolean; far: boolean; actions: BoardActions }) {
+const NodeView = memo(function NodeView({ node, active, pressed, asked, far, font, actions }: { node: BoardNode; active: boolean; pressed?: boolean; asked: boolean; far: boolean; font: number; actions: BoardActions }) {
   return (
     <div
       className={`board-node ${node.shape}${node.placed ? '' : ' auto'}${active ? ' active' : ''}${asked ? ' menu-target' : ''}`}
@@ -145,11 +147,12 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
       onPointerMove={actions.nodeMove}
       onPointerUp={(e) => actions.nodeUp(e, node)}
       onDoubleClick={(e) => {
-        if (!togglesGroup(e)) actions.open(node.id); // two quick toggles are not an opening
+        // Two quick toggles are not an opening, and nor are two presses on the handle.
+        if (!togglesGroup(e) && !(e.target as Element).closest('.node-resize')) actions.open(node.id);
       }}
       onKeyDown={(e) => actions.nodeKey(e, node)}
     >
-      {node.shape === 'card' ? <CardBody node={node} /> : <span className="hub-label">{node.label}</span>}
+      {node.shape === 'card' ? <CardBody node={node} font={font} /> : <span className="hub-label">{node.label}</span>}
       {node.hidden.length > 0 && (
         <button className="hidden-badge" onClick={() => actions.showHidden(node)} title="Place the hidden members on the board">
           +{node.hidden.length} hidden
@@ -171,16 +174,22 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, act
           ×
         </button>
       )}
+      {node.shape === 'card' && <span className="node-resize" aria-hidden="true" />}
     </div>
   );
 });
 
-function CardBody({ node }: { node: BoardNode }) {
+function CardBody({ node, font }: { node: BoardNode; font: number }) {
   const snippet = useMemo(() => cardSnippet(node.entity), [node.entity]);
+  const lines = snippetLines(node.h, font);
   return (
     <>
       <span className="card-title">{node.label}</span>
-      {snippet && <span className="card-snippet muted">{snippet}</span>}
+      {snippet && lines > 0 && (
+        <span className="card-snippet muted" style={{ '--lines': lines } as CSSProperties}>
+          {snippet}
+        </span>
+      )}
     </>
   );
 }

@@ -1,7 +1,7 @@
 // What a large board draws and moves (decision #97): the fast paths give what the full ones do.
 
 import { describe, expect, test } from 'bun:test';
-import { buildBoard, moveNodes, type Board, type BoardInput, type Point } from '../src/canvas/board';
+import { buildBoard, moveNodes, type Board, type BoardInput, type Point, type StoredSize } from '../src/canvas/board';
 import { withPinned, type BoardData } from '../src/canvas/boardData';
 import { drawnArea, visibleBoard, type Area } from '../src/canvas/visibleBoard';
 import type { Entity } from '../src/core/types';
@@ -43,17 +43,17 @@ function randomBoard(next: (n: number) => number, cards: number): BoardData {
   return { placements, entities, relations };
 }
 
-/** What a move should give: the board built from placements at the new positions. */
-function rebuilt(data: BoardData, positions: ReadonlyMap<string, Point>): Board {
+/** What a move or a resize should give: the board built from placements at the new positions and sizes. */
+function rebuilt(data: BoardData, positions: ReadonlyMap<string, Point>, sizes: ReadonlyMap<string, StoredSize> = new Map()): Board {
   const pinned = withPinned(data, [...positions.keys()].filter((id) => !data.placements.some((p) => p.entityId === id)));
-  return buildBoard({ ...pinned, placements: pinned.placements.map((p) => ({ ...p, ...positions.get(p.entityId) })) });
+  return buildBoard({ ...pinned, placements: pinned.placements.map((p) => ({ ...p, ...positions.get(p.entityId), ...sizes.get(p.entityId) })) });
 }
 
 const byId = (board: Board) => new Map(board.nodes.map((node) => [node.id, node]));
 
 describe('moveNodes', () => {
   test('gives the board that building it from the new positions gives, for placed nodes and automatic hubs', () => {
-    let [followed, pinned] = [0, 0];
+    let [followed, pinned, resizedHubs] = [0, 0, 0];
     for (let seed = 1; seed <= 60; seed++) {
       const next = random(seed * 7919);
       const data = randomBoard(next, 3 + next(10));
@@ -64,11 +64,21 @@ describe('moveNodes', () => {
       const base = buildBoard(withPinned(data, unplaced));
       const moved = moveNodes(base, positions);
       expect([seed, moved]).toEqual([seed, rebuilt(data, positions)]);
+      // Cards of another size too, out of the range and back to the default among them.
+      const cards = base.nodes.filter((node) => node.shape === 'card');
+      const sizes = new Map<string, StoredSize>();
+      for (let i = 0; i < 1 + next(3); i++) {
+        sizes.set(cards[next(cards.length)].id, next(5) === 0 ? { width: null, height: null } : { width: next(900) - 100, height: next(700) - 100 });
+      }
+      const sized = moveNodes(base, positions, sizes);
+      expect([seed, sized]).toEqual([seed, rebuilt(data, positions, sizes)]);
+      resizedHubs += moveNodes(base, new Map(), sizes).nodes.filter((node) => !node.placed && node !== byId(base).get(node.id)).length;
       pinned += unplaced.length;
       followed += moved.nodes.filter((node) => !node.placed && node !== byId(base).get(node.id)).length;
     }
     expect(followed).toBeGreaterThan(20); // hubs did follow their members
     expect(pinned).toBeGreaterThan(5); // and some were dragged themselves
+    expect(resizedHubs).toBeGreaterThan(20); // and followed a member that only changed its size
   });
 
   test('keeps every node that stays, and all edges, as the same objects; a move to where it is changes nothing', () => {
@@ -86,6 +96,13 @@ describe('moveNodes', () => {
     expect(moveNodes(board, new Map([['b', { x: 500, y: 0 }]]))).toBe(board);
     expect(moveNodes(board, new Map([['gone', { x: 1, y: 1 }]]))).toBe(board);
     expect(moveNodes(board, new Map())).toBe(board);
+    const sized = moveNodes(board, new Map(), new Map([['b', { width: 300, height: 100 }]]));
+    expect(sized.nodes[0]).toBe(board.nodes[0]);
+    expect(sized.nodes[1]).toMatchObject({ x: 500, y: 0, w: 300, h: 100, sized: true });
+    expect(sized.edges).toBe(board.edges);
+    expect(moveNodes(board, new Map(), new Map([['b', { width: null, height: null }]]))).toBe(board);
+    // The default's measures stored are still a size of its own.
+    expect(moveNodes(board, new Map(), new Map([['b', { width: 200, height: 76 }]])).nodes[1]).toMatchObject({ w: 200, h: 76, sized: true });
   });
 });
 

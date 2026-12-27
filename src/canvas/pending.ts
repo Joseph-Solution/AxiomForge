@@ -2,11 +2,11 @@
 // it. A part goes when that write fails, or with data loaded after the write landed; values are never compared.
 // The drag in progress is no part of it. See docs/architecture/canvas.md#data.
 
-import type { Point } from './board';
+import type { Point, Size, StoredSize } from './board';
 
 interface PartValues {
   at: Point;
-  size: { width?: number; height?: number };
+  size: StoredSize;
   style: string;
   /** Its removal or hiding has been asked for: draws nothing, but it isn't asked for twice. */
   removed: true;
@@ -23,10 +23,11 @@ type Part = keyof PartValues;
 type PendingCard = { readonly [P in Part]?: Held<PartValues[P]> };
 export type Pending = ReadonlyMap<string, PendingCard>;
 
-/** The cards a drag has hold of, and where; `id` is the one under the pointer. */
+/** The cards a drag has hold of, and where; `id` is the one under the pointer. With `size`, its handle is dragged. */
 export interface Dragged {
   id: string;
   places: ReadonlyMap<string, Point>;
+  size?: Size;
 }
 
 /** A write has been asked for: the card shows what it sets from here on, over an earlier write's. */
@@ -51,6 +52,14 @@ export function shownPlaces(pending: Pending, dragged: Dragged | null): Readonly
   for (const [id, { at }] of pending) if (at) places.set(id, at.value);
   for (const [id, at] of dragged?.places ?? []) places.set(id, at);
   return places;
+}
+
+/** The sizes cards are shown at instead of the loaded ones; an empty one is the default. */
+export function shownSizes(pending: Pending, dragged: Dragged | null): ReadonlyMap<string, StoredSize> {
+  const sizes = new Map<string, StoredSize>();
+  for (const [id, { size }] of pending) if (size) sizes.set(id, size.value);
+  if (dragged?.size) sizes.set(dragged.id, { width: dragged.size.w, height: dragged.size.h });
+  return sizes;
 }
 
 /** Changes every held part; one `change` gives null for goes. The same map if nothing did. */
