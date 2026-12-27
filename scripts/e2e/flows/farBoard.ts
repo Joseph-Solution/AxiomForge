@@ -56,8 +56,8 @@ async function onLargeBoard({ page, platform }: Target, check: () => Promise<voi
 }
 
 /**
- * Waits until the large board's cards are loaded: zoomed out as far as it goes, they are painted. A **Fit** before
- * that frames nothing and goes back to 100%. A turn of the wheel before the kept zoom is read is overwritten by
+ * Waits until the large board's cards are loaded: zoomed out as far as it goes, they are painted. **Fit** is disabled
+ * until then. A turn of the wheel before the kept zoom is read is overwritten by
  * it, so the wheel is turned until the board is painted. Then 100% again, where the board was.
  */
 async function largeBoardLoaded(page: Page): Promise<void> {

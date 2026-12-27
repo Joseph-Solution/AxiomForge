@@ -14,8 +14,9 @@ import { openingOf, type MenuOpening } from '../ui/menu';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
 import { BoardLayer, type BoardActions } from './BoardLayer';
-import { CARD_H, CARD_W, buildBoard, edgeGeometry, moveNodes, ringAround, withHidden, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
+import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes, ringAround, withHidden, type BoardEdge, type BoardLoop, type BoardNode, type Point } from './board';
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
+import { StateChangedError } from '../store/interface';
 import { FarLayer } from './FarLayer';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
 import { boardMenuSubject, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
@@ -158,6 +159,22 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       place([{ entityId: placement.entityId, placement }], text).catch(latest.current.onError),
     [place, latest],
   );
+
+  /**
+   * Adds a card the board doesn't show, only if the store has what the board believes (its hidden placement, or
+   * none): the board may be behind, after an Undo not read yet. A card there after all is what was asked for:
+   * no error, and its stored placements are returned.
+   */
+  const add = async (placement: ViewPlacement, text: { label: string; what: string }, options?: { toast: boolean }) => {
+    const { entityId } = placement;
+    try {
+      await place([{ entityId, placement, expect: data?.placements.find((p) => p.entityId === entityId) ?? null }], text, options);
+    } catch (error) {
+      const stored = error instanceof StateChangedError ? await graphStore.getPlacements(viewId!) : [];
+      if (!stored.some((p) => p.entityId === entityId && !isHiddenPlacement(p))) throw error;
+      return stored;
+    }
+  };
 
   // ------------------------------------------------------------ nodes: drag, click
   const takeHold = (event: PointerEvent, node: BoardNode, element: HTMLElement) => {
@@ -319,13 +336,14 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
 
   // ------------------------------------------------------------ drop from the list
   const onDragOver = (event: DragEvent) => {
-    if (!event.dataTransfer.types.includes(ENTITY_DRAG_TYPE)) return;
+    // Until the cards are there, one already on the board is unknown: a drop would move it.
+    if (!board || !event.dataTransfer.types.includes(ENTITY_DRAG_TYPE)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   };
   const onDrop = (event: DragEvent) => {
     const raw = event.dataTransfer.getData(ENTITY_DRAG_TYPE);
-    if (!raw || !viewId) return;
+    if (!raw || !board || !viewId) return;
     event.preventDefault();
     try {
       const dropped = JSON.parse(raw) as Pick<Entity, 'id' | 'kind'> & { name?: string };
@@ -343,13 +361,13 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   };
 
   const selectedOnBoard = selected ? nodesById.get(selected.id)?.placed === true : false;
-  const canAddSelected = selected && selected.deletedAt == null && !selectedOnBoard && viewId;
+  const canAddSelected = board && selected && selected.deletedAt == null && !selectedOnBoard && viewId;
   const addSelected = (at: Point) => {
     if (!selected || !viewId) return;
     const name = `“${getDisplayName(selected)}”`;
     // One hidden on this board keeps its size and style, as when it is dropped.
     const existing = data?.placements.find((p) => p.entityId === selected.id);
-    void save(placementAt(viewId, selected, at, existing), { label: `Added ${name} to the board`, what: `adding ${name} to the board` });
+    add(placementAt(viewId, selected, at, existing), { label: `Added ${name} to the board`, what: `adding ${name} to the board` }).catch(onError);
   };
 
   /** Show on the whiteboard, from the list (boardData.ts). What it adds is a change like any other, with its Undo. */
@@ -359,7 +377,10 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (!placement) return;
     const name = `“${request.name}”`;
     const text = hidden ? { label: `Showed ${name} on the board`, what: `showing ${name} on the board` } : { label: `Added ${name} to the board`, what: `adding ${name} to the board` };
-    place([{ entityId: request.id, placement }], text, { toast: true }).catch(onError);
+    // Found there after all: bring it into the middle, not the spot that was chosen for a new one.
+    add(placement, text, { toast: true })
+      .then((stored) => stored && centerOn(showOnBoard(viewId!, request, { placements: stored }, board!, center()).at))
+      .catch(onError);
   });
   const loaded = board !== null && viewId !== null && size !== null;
   useEffect(() => {
@@ -449,7 +470,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
           <button className="ghost small" onClick={() => zoomBy(1.2)} aria-label="Zoom in">
             +
           </button>
-          <button className="ghost small" onClick={() => fit(board?.nodes ?? [])}>
+          <button className="ghost small" disabled={!board} onClick={() => fit(board?.nodes ?? [])}>
             Fit
           </button>
         </div>
