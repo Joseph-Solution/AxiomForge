@@ -1883,6 +1883,10 @@ button:disabled {
   background-image: radial-gradient(circle, var(--border) 1px, transparent 1.2px);
 }
 
+.canvas-viewport:focus {
+  outline: none; /* focused by a press only */
+}
+
 .canvas-viewport:active {
   cursor: grabbing;
 }

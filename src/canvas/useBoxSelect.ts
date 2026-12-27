@@ -1,7 +1,7 @@
 // The press on the empty board with "Select" on: it draws a box, and what that touches is the selection. Here
 // too: what the switch is on, and Ctrl+A (docs/architecture/canvas.md#selecting-several).
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { useLatest } from '../ui/useLatest';
 import type { Viewport } from '../ui/viewState';
 import type { BoardNode, Point } from './board';
@@ -39,7 +39,7 @@ const movedTo = (box: Box, event: PointerEvent): Box => {
 const cornerOf = ({ at }: Box, { x, y, k }: Viewport): Point => ({ x: (at.x - x) / k, y: (at.y - y) / k });
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every((id) => b.has(id));
 
-interface BoxSelectProps extends Pick<ReturnType<typeof useBoardViewport>, 'viewport' | 'toWorld' | 'panHandlers' | 'panning'> {
+interface BoxSelectProps extends Pick<ReturnType<typeof useBoardViewport>, 'viewport' | 'size' | 'toWorld' | 'panHandlers' | 'panning'> {
   tool: BoardTool;
   /** Undefined until the board is loaded. */
   nodes: readonly BoardNode[] | undefined;
@@ -57,7 +57,7 @@ interface BoxSelectProps extends Pick<ReturnType<typeof useBoardViewport>, 'view
   focusId: string | null;
 }
 
-export function useBoxSelect({ tool, nodes, members, selected, choose, onClick, rightSpentRef, outlined, selectedId, focusId, viewport, toWorld, panHandlers, panning }: BoxSelectProps) {
+export function useBoxSelect({ tool, nodes, members, selected, choose, onClick, rightSpentRef, outlined, selectedId, focusId, viewport, size, toWorld, panHandlers, panning }: BoxSelectProps) {
   const box = useRef<Box | null>(null);
   const [shown, setShown] = useState<Box | null>(null);
   const keep = useCallback((next: Box | null) => {
@@ -70,6 +70,9 @@ export function useBoxSelect({ tool, nodes, members, selected, choose, onClick, 
     keep(null);
     return true;
   }, [keep]);
+
+  // A resize moves the board under the pointer: the box is called off, as by a lost pointer.
+  useLayoutEffect(() => void cancel(), [size, cancel]);
 
   const latest = useLatest({ nodes, choose });
   useEffect(() => {

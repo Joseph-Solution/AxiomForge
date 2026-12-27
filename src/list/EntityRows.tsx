@@ -442,7 +442,7 @@ function FolderNameInput({ folder, onDone }: { folder: Folder; onDone: (name: st
         else return;
         event.preventDefault();
       }}
-      onBlur={(event) => finish(event.currentTarget.value)}
+      onBlur={({ currentTarget: { value } }) => setTimeout(() => finish(value))} // once the focus has arrived where it goes
     />
   );
 }
