@@ -162,8 +162,10 @@ async function onItsOwnCards({ page, platform }: Target): Promise<void> {
     else await select(page, A);
     await sleep(SAVE_MS);
     const read = await holdRead(page, platform);
-    await click(page, C);
-    await page.waitFor('window.e2eReadHeld', 'the read of the card clicked');
+    // A plain click on a card ends the group at once, so with a group it is the link that is asked for.
+    if (backToOne) await page.click('.edge-label button', LINK);
+    else await click(page, C);
+    await page.waitFor('window.e2eReadHeld', 'the read of what was clicked');
     await click(page, B, CTRL);
     if (backToOne) await eventually(() => seen(page), (s) => s.count === '' && s.shows === A, (s) => `back to one while a card is asked for: ${JSON.stringify(s)}`);
     else await grouped(page, [A, B], 'Ctrl+click while a card is asked for');

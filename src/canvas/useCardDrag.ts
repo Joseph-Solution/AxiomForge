@@ -6,7 +6,7 @@ import type { ViewPlacement } from '../core/types';
 import { CANCEL_DRAG } from '../ui/cancelDrag';
 import { useLatest } from '../ui/useLatest';
 import type { BoardNode } from './board';
-import { moveChanges, shifted, type Places } from './groupChanges';
+import { dropped, moveChanges, shifted, type Places } from './groupChanges';
 import { holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import type { PlacementChange } from './placementSteps';
 import { togglesGroup, type Group } from './selection';
@@ -130,14 +130,13 @@ export function useCardDrag({ viewId, zoom, placements, nodesById, members, plac
     drag.current = null;
     setDragged(null);
     if (!d.moved) return onClick(d.id, d.toggles);
-    // The shift is rounded, so the cards keep their places to each other.
-    const by = { x: Math.round((event.clientX - d.startX) / zoom), y: Math.round((event.clientY - d.startY) / zoom) };
+    const by = { x: (event.clientX - d.startX) / zoom, y: (event.clientY - d.startY) / zoom };
     // Dragged back where it was: nothing to write, and no undo step that changes nothing.
-    if (by.x === 0 && by.y === 0) return;
+    if (!Math.round(by.x) && !Math.round(by.y)) return;
     const nodes = [...d.origins.keys()].flatMap((id) => nodesById.get(id) ?? []);
     // One has left the board since the press: the whole move or none of it.
     if (nodes.length !== d.origins.size) return;
-    const to = shifted(d.origins, by, Math.round);
+    const to = dropped(d.origins, d.id, by);
     const name = nodes.length > 1 ? `${nodes.length} cards` : `“${nodes[0].label}”`;
     const write = place(moveChanges(viewId!, nodes, to, placements ?? []), { label: `Moved ${name}`, what: `the move of ${name}` });
     setPending((current) => holdAll(current, 'at', to, write));

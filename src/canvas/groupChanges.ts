@@ -8,10 +8,17 @@ import type { PlacementChange } from './placementSteps';
 export type Places = ReadonlyMap<string, Point>;
 
 /** Every place shifted by `by`. */
-export function shifted(places: Places, by: Point, round: (n: number) => number = (n) => n): Map<string, Point> {
+export function shifted(places: Places, by: Point): Map<string, Point> {
   const to = new Map<string, Point>();
-  for (const [id, { x, y }] of places) to.set(id, { x: round(x + by.x), y: round(y + by.y) });
+  for (const [id, { x, y }] of places) to.set(id, { x: x + by.x, y: y + by.y });
   return to;
+}
+
+/** Where a drop puts them: the card in hand on a whole number, as one card alone, and the rest shifted as far. */
+export function dropped(places: Places, held: string, by: Point): Map<string, Point> {
+  const from = places.get(held)!;
+  const at = { x: Math.round(from.x + by.x), y: Math.round(from.y + by.y) };
+  return shifted(places, { x: at.x - from.x, y: at.y - from.y }).set(held, at);
 }
 
 /** The write of a move: the place of each card, and nothing else of it. */
