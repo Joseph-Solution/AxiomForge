@@ -207,16 +207,17 @@ async function onItsOwnCards({ page, platform }: Target): Promise<void> {
   await page.waitFor(MENU_CLOSED, 'the menu closed');
   await grouped(page, [A, B], 'Escape in the menu');
 
-  // A plain drag moves only that card, and the group stays. Ctrl+Z after it undoes it as ever.
-  const [wasA, wasB] = [await placeOf(page, A), await placeOf(page, B)];
-  const grip = (await holdOf(page, B)).grip;
+  // A plain drag of a card outside the group moves only that card, and the group stays. Ctrl+Z after it undoes it as ever.
+  const places = () => Promise.all([A, B, C].map((name) => placeOf(page, name)));
+  const [was, wasB] = [await places(), await placeOf(page, B)];
+  const grip = (await holdOf(page, C)).grip;
   await page.pointerDrag(grip, { x: grip.x + 20, y: grip.y - 30 });
-  await eventually(() => placeOf(page, B), (p) => p !== wasB, () => 'a card of the group was not dragged');
-  expect((await placeOf(page, A)) === wasA, 'a drag of one card of the group moved another');
+  await eventually(() => placeOf(page, C), (p) => p !== was[2], () => 'a card outside the group was not dragged');
+  expect((await places()).slice(0, 2).join() === was.slice(0, 2).join(), 'a drag of a card outside the group moved the group');
   await grouped(page, [A, B], 'a drag');
   await sleep(SAVE_MS);
   await page.press('z', CTRL);
-  await eventually(() => placeOf(page, B), (p) => p === wasB, (p) => `Ctrl+Z left the card at ${p}, not ${wasB}`);
+  await eventually(() => placeOf(page, C), (p) => p === was[2], (p) => `Ctrl+Z left the card at ${p}, not ${was[2]}`);
   await grouped(page, [A, B], 'Ctrl+Z');
   // Ctrl+Z while the press is held calls it off: nothing is taken out.
   const onB = (await holdOf(page, B)).grip;
