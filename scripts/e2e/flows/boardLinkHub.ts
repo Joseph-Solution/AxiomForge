@@ -242,6 +242,7 @@ export const boardLinkHubFlows: Flow[] = [
         for (const part of [placed, held, others]) await timed(part.name, () => part(target));
         await timed('painted', () => onLargeBoard(target, () => painted(target)));
       } finally {
+        await reload(page); // lets go of writes a failed check left held
         await showEditor(page);
         await writeRows(page, rows, true);
         await reload(page);
