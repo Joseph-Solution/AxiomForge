@@ -3,7 +3,7 @@
 import { VIEW_ID, boardRows } from '../boardRows';
 import { CTRL, SHIFT, sleep, type Page } from '../cdp';
 import { ONE, PAINTED, TWO, bring, middleOf, onLargeBoard, paintedAt } from './farBoard';
-import { BOTH, MENU_CLOSED, clickUndo, eventually, expect, holdOf, reload, rightClickAt, rowCenter, SAVE_MS, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
+import { BOTH, MENU_CLOSED, clickUndo, eventually, expect, holdOf, holdRead, reload, rightClickAt, rowCenter, SAVE_MS, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
 import type { Target } from '../targets';
 
 /** Far from what other flows put on the board. */
@@ -115,7 +115,7 @@ async function withOwnCards({ page, platform }: Target, check: () => Promise<voi
   }
 }
 
-async function onItsOwnCards(page: Page): Promise<void> {
+async function onItsOwnCards({ page, platform }: Target): Promise<void> {
   // Adding and taking out. The selection of the list and the editor stays where it was.
   await makeGroup(page);
   expect((await page.text('.item-row.selected .entity-name')) === A, 'the group changed what the list has selected');
@@ -145,6 +145,23 @@ async function onItsOwnCards(page: Page): Promise<void> {
   await plain(page, LINK_ID, 'a click on the link', '');
   await click(page, B, CTRL);
   await plain(page, B, 'Ctrl+click with no card selected');
+
+  // With a card asked for and not read yet: a Ctrl+click that only makes a group asks for nothing and leaves
+  // that one coming, which then ends the group. Back to one card is an ordinary selection, and the later one wins.
+  for (const backToOne of [false, true]) {
+    if (backToOne) await makeGroup(page);
+    else await select(page, A);
+    await sleep(SAVE_MS);
+    const read = await holdRead(page, platform);
+    await click(page, C);
+    await page.waitFor('window.e2eReadHeld', 'the read of the card clicked');
+    await click(page, B, CTRL);
+    if (backToOne) await eventually(() => seen(page), (s) => s.count === '' && s.shows === A, (s) => `back to one while a card is asked for: ${JSON.stringify(s)}`);
+    else await grouped(page, [A, B], 'Ctrl+click while a card is asked for');
+    await read();
+    await sleep(300);
+    await plain(page, backToOne ? A : C, backToOne ? 'the card left of the group, asked for last' : 'the card asked for before the Ctrl+click');
+  }
 
   // What ends the group.
   const ways: [string, () => Promise<unknown>, string, string?][] = [
@@ -300,7 +317,7 @@ export const boardSelectFlows: Flow[] = [
     needs: ['F16'],
     async run(target) {
       const { page } = target;
-      await withOwnCards(target, () => onItsOwnCards(page));
+      await withOwnCards(target, () => onItsOwnCards(target));
       await onLargeBoard(target, () => onPaintedBoard(page));
     },
   },
