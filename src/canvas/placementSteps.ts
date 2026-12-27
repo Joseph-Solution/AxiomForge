@@ -9,8 +9,8 @@ import type { UndoStep } from '../ui/undoHistory';
 
 type Store = Pick<IGraphStore, 'setPlacements'>;
 
-/** What the whiteboard writes: each entity's new placement, or `null` to take it off the board. */
-export type PlacementChange = Pick<PlacementWrite, 'entityId' | 'placement'>;
+/** What the whiteboard writes: each entity's new placement, or `null` to take it off the board; `expect` as in PlacementWrite. */
+export type PlacementChange = Pick<PlacementWrite, 'entityId' | 'placement' | 'expect'>;
 
 /**
  * `changes`, written by `written` (setPlacements, which gives back what each was before): undo
