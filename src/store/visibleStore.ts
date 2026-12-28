@@ -23,27 +23,34 @@ function blank(row: EntityRow): EntityRow {
 
 /** The rows with trashed ones blanked, and without the labels of chips that point at trashed ones. */
 async function blanked(reader: BackendReader, rows: ReadonlyArray<EntityRow | null>): Promise<Array<EntityRow | null>> {
-  const labelled = rows.filter((row): row is EntityRow => !!row && !trashed(row) && row.content.includes('"alias"'));
-  const targets = [...new Set(labelled.flatMap((row) => extractChips(row.content).map((chip) => chip.targetId)))];
+  const chips = rows.map((row) => (row && !trashed(row) ? extractChips(row.content) : []));
+  const targets = [...new Set(chips.flat().map((chip) => chip.targetId))];
   const hidden = new Set((await reader.getEntities(targets)).filter((row) => trashed(row)).map((row) => row!.id));
-  return rows.map((row) => {
+  return rows.map((row, at) => {
     if (!row || trashed(row)) return row && blank(row);
-    if (!labelled.includes(row)) return row;
     const unlabel = { alias: null } as Partial<ChipRef>;
-    const patches = new Map(extractChips(row.content).flatMap((chip, i) => (hidden.has(chip.targetId) ? [[i, unlabel] as const] : [])));
+    const patches = new Map(chips[at].flatMap((chip, i) => (hidden.has(chip.targetId) ? [[i, unlabel] as const] : [])));
     return { ...row, content: rewriteChips(row.content, patches) };
   });
 }
 
-/** The rows, with the text of each untitled one (which names it) derived from blanked rows only. */
+/**
+ * The rows, with the text of each untitled one (which names it) derived from blanked rows only. What
+ * it is named after is read from the chips themselves: an old database's index of links may be empty.
+ */
 async function named(source: BackendReader, rows: Array<EntityRow | null>): Promise<Array<EntityRow | null>> {
   const untitled = rows.flatMap((row) => (row && !row.title?.trim() ? [row.id] : []));
   if (untitled.length === 0) return rows;
   // Never committed: LinkNames buffers its writes here, and they are read back.
   const tx = new GraphTx(source);
-  const chain = await tx.followNameLinks({ ids: untitled, known: [] });
-  const all = await tx.getEntities(chain.map((link) => link.id));
-  await new LinkNames(tx).deriveAll(all.filter((row) => row !== null));
+  const chain = new Map<string, EntityRow>();
+  for (let ids = untitled; ids.length > 0; ) {
+    const found = (await tx.getEntities(ids)).filter((row) => row !== null);
+    for (const row of found) chain.set(row.id, row);
+    const next = found.flatMap((row) => (row.title?.trim() ? [] : extractChips(row.content).map((chip) => chip.targetId)));
+    ids = [...new Set(next)].filter((id) => id && !chain.has(id));
+  }
+  await new LinkNames(tx).deriveAll([...chain.values()]);
   const derived = await tx.getEntities(untitled);
   const byId = new Map(untitled.map((id, i) => [id, derived[i]]));
   return rows.map((row) => row && (byId.get(row.id) ?? row));
@@ -62,8 +69,8 @@ function visibleReader(reader: BackendReader): BackendReader {
       const rows = await reader.queryRelations(query);
       const hidden = new Set(rows.entities.filter(trashed).map((row) => row.id));
       const entities = (await named(source, await blanked(reader, rows.entities))) as EntityRow[];
-      // A slot's block is part of the hidden entity too.
-      const roles = rows.roles.map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
+      // A hidden relation has no slots, and a slot's block is part of the hidden entity too.
+      const roles = rows.roles.filter((role) => !hidden.has(role.relationId)).map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
       return { ...rows, entities, roles };
     },
   } as BackendReader;

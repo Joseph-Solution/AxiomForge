@@ -5,28 +5,17 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { EntityAnswer, GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
-import { openRustDatabase, tempDatabaseDir } from './rustStore';
-
-const root = resolve(import.meta.dir, '..');
-// Built as for tests/agent-reader.test.ts.
-const targetDir = join(root, 'src-tauri', 'target', 'bun-reader');
-const run = (cmd: string[], cwd: string) => {
-  const done = Bun.spawnSync(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
-  if (done.exitCode !== 0) throw new Error(`${cmd.join(' ')} failed:\n${done.stderr}`);
-};
-run(['bun', 'scripts/build-reader.ts'], root);
-run(['cargo', 'build', '--quiet', '-p', 'axiomforge-reader', '--target-dir', targetDir], join(root, 'src-tauri'));
-const program = join(targetDir, 'debug', process.platform === 'win32' ? 'axiomforge-reader.exe' : 'axiomforge-reader');
+import { openRustDatabase, readerProgram, tempDatabaseDir } from './rustStore';
 
 const CURRENT = { pin: '2026-07-28' };
 
 async function connect(mode: 'auto' | 'legacy' | typeof CURRENT) {
   const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode } });
-  await client.connect(new StdioClientTransport({ command: program, args: [dir] }));
+  await client.connect(new StdioClientTransport({ command: readerProgram, args: [dir] }));
   const call = async (request: object) => {
     const result = await client.callTool({ name: 'get_entity', arguments: { ...request } });
     return { isError: result.isError, text: (result.content as Array<{ text: string }>)[0].text };
@@ -36,7 +25,7 @@ async function connect(mode: 'auto' | 'legacy' | typeof CURRENT) {
 
 /** The program with plain pipes: whole lines in, and everything it wrote once it has ended. */
 function piped() {
-  const child = Bun.spawn([program, dir], { stdin: 'pipe', stdout: 'pipe' });
+  const child = Bun.spawn([readerProgram, dir], { stdin: 'pipe', stdout: 'pipe' });
   return { child, output: new Response(child.stdout).text() };
 }
 const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };

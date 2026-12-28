@@ -7,16 +7,19 @@ export interface BodyOptions {
   chip: ChipMarkdown;
   /** Links point at this block: it gets an Obsidian block id (`^id`). */
   isLinked: (blockId: string) => boolean;
+  /** Written before each block id, for a caller that has to find them again. */
+  sign?: string;
 }
 
 /** A block id as Obsidian allows them: letters, digits and dashes. */
 export const markdownBlockId = (blockId: string) => blockId.replace(/[^A-Za-z0-9-]/g, '-');
 
-export function bodyToMarkdown(content: string, options: BodyOptions): string {
-  const root = parseContent(content);
+export function bodyToMarkdown(content: string | JSONNode, options: BodyOptions): string {
+  const root = typeof content === 'string' ? parseContent(content) : content;
   if (root) return blocks(childrenOf(root), options);
-  if (content.trim().startsWith('{')) return '';
-  return content.split(/\n+/).map(textToMarkdown).filter(Boolean).join('\n\n'); // stray raw text, as search reads it
+  const raw = content as string; // what isn't parsed is a string
+  if (raw.trim().startsWith('{')) return '';
+  return raw.split(/\n+/).map(textToMarkdown).filter(Boolean).join('\n\n'); // stray raw text, as search reads it
 }
 
 const LISTS = new Set(['bulletList', 'orderedList', 'taskList']);
@@ -42,9 +45,9 @@ function blocks(nodes: readonly JSONNode[], options: BodyOptions): string {
   return out.join('\n\n');
 }
 
-function idOf(node: JSONNode | undefined, { isLinked }: BodyOptions): string {
+function idOf(node: JSONNode | undefined, { isLinked, sign = '' }: BodyOptions): string {
   const id = node?.attrs?.blockId;
-  return typeof id === 'string' && id && isLinked(id) ? `^${markdownBlockId(id)}` : '';
+  return typeof id === 'string' && id && isLinked(id) ? `${sign}^${markdownBlockId(id)}` : '';
 }
 
 function block(node: JSONNode, options: BodyOptions, otherMarker: boolean): string {
@@ -104,7 +107,7 @@ function list(node: JSONNode, options: BodyOptions, markerOf: (index: number) =>
     const inside = blocks(rest, options);
     let text = first ? paragraph(childrenOf(first), options, idOf(item, options) || idOf(first, options)) : '';
     // An empty first line can't hold what follows it, and an empty to-do isn't one everywhere.
-    if (!text && (inside || isTask)) text = NO_BREAK_SPACE;
+    if (!text && (inside || isTask)) text = withId(NO_BREAK_SPACE, idOf(item, options) || idOf(first, options));
     // A list may follow its item's line directly, unless it starts empty or at another number than 1.
     const tight = LISTS.has(rest[0]?.type ?? '') && /^([-*]|1[.)]) +[^ \n]/.exec(inside)?.index === 0;
     const body = inside ? `${text}${tight ? '\n' : '\n\n'}${inside}` : text;
