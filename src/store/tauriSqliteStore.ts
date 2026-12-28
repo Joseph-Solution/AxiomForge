@@ -2,7 +2,7 @@
 // Rust owns the schema, queries and transactions; this file only speaks its JSON protocol through a
 // transport: Tauri IPC in the app, bun:ffi in tests (decision #48, docs/architecture/store-api.md).
 
-import type { Entity, Folder, RelationRole, View, ViewPlacement } from '../core/types';
+import type { Entity, EntityKind, Folder, RelationRole, View, ViewPlacement } from '../core/types';
 import type { EntityFolderQuery } from './interface';
 import type {
   Attempt,
@@ -42,6 +42,7 @@ export type SqliteRequest =
   | ({ op: 'queryRelations' } & RelationQuery)
   | ({ op: 'listEntities' } & ListQuery)
   | ({ op: 'listSummaries' } & SummaryQuery)
+  | { op: 'searchRanked'; terms: readonly string[]; phrase?: string; kind?: EntityKind; limit: number }
   | { op: 'listViews' }
   | { op: 'listFolders' }
   | ({ op: 'entityFolders' } & EntityFolderQuery)

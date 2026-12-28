@@ -6,6 +6,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { getEntity, type EntityAnswer } from '../src/agent/getEntity';
 import { blockNode as block, docOf } from '../src/core/tiptap';
+import type { ReadingStore } from '../src/store/visibleStore';
 import { blockRevealSelection, findBlockPos } from '../src/editor/blockReveal';
 import { createEditorExtensions } from '../src/editor/extensions';
 import { AgentAccessContent } from '../src/list/AgentAccessPanel';
@@ -64,7 +65,7 @@ describe('agent citation codes in the search box', () => {
     );
     const { id: noteId } = await store.createNote({ title: 'Every block kind' });
     await store.saveContent(noteId, content);
-    const answer = (await getEntity(store, { id: noteId })) as EntityAnswer;
+    const answer = (await getEntity(store as unknown as ReadingStore, { id: noteId })) as EntityAnswer;
     const ids = [...answer.text!.matchAll(/(?:^|\s)\^([A-Za-z0-9-]+)(?=\s|$)/g)].map((m) => m[1]);
     expect(ids).toEqual(['h1', 'p-dot-1', 'li1', 'oli1', 'ol1', 'ul1', 'ti1', 'ti2', 'tl1', 'code1', 'tbl1', 'qp1', 'q1', 'hr1']);
 

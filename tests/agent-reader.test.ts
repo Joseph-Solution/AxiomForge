@@ -4,7 +4,7 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getEntity, NOT_FOUND, type EntityAnswer, type GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, getDisplayName, type JSONNode } from '../src/core/tiptap';
@@ -15,7 +15,7 @@ import { readMarkdown } from '../src/markdown/readMarkdown';
 import { contentVersion } from '../src/core/version';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
 import { visibleStore } from '../src/store/visibleStore';
-import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
+import { allowAgents, openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 function startReader(folder: string) {
   const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
@@ -54,7 +54,7 @@ const ids = { named: '', drawn: '', three: '', sixty: '', outer: '', twice: '', 
 
 beforeAll(async () => {
   await app.init();
-  writeFileSync(join(dir, 'agent-access.json'), '{"on":true}\n');
+  allowAgents(dir);
   await note('beta', 'Beta', p('b1', 'Second'), p('b2', 'The linked block'));
   await note('gone', 'SECRET-TITLE', p('g1', 'SECRET-BODY'));
   await note('blank', undefined, p('k1', 'SECRET-LINE'));
@@ -317,7 +317,7 @@ describe('the reader program', () => {
 
     const emptyDir = join(dir, 'empty-on');
     mkdirSync(emptyDir);
-    writeFileSync(join(emptyDir, 'agent-access.json'), '{"on":true}\n');
+    allowAgents(emptyDir);
     const missing = startReader(emptyDir);
     expect(await missing.ask({ id: 'alpha' })).toBe('There is no notes database in this folder.');
     missing.stop();

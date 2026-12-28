@@ -4,18 +4,37 @@
 // plainText may still hold such a name, so names that come from the text are derived again.
 
 import { extractChips, rewriteChips, type ChipRef } from '../core/tiptap';
+import type { Entity, EntityKind } from '../core/types';
 import type { BackendReader, EntityRow, StorageBackend } from './backend';
 import { GraphStore } from './graphStore';
 import { GraphTx } from './graphTx';
 import type { IGraphStore } from './interface';
 import { LinkNames } from './linkNames';
+import { toEntity } from './storeHelpers';
 import { SqliteBackend, type SqliteTransport } from './tauriSqliteStore';
 
 export const IN_THE_TRASH = 'in the Trash';
 
-export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'>;
+export interface RankedSearchQuery {
+  terms: readonly string[];
+  phrase?: string;
+  kind?: EntityKind;
+  limit: number;
+}
 
-const trashed = (row: EntityRow | null | undefined) => row?.deletedAt != null;
+export interface RankedSearchResult {
+  ids: string[];
+  sizes: number[];
+  idfs: number[];
+  more: boolean;
+}
+
+export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations' | 'listViews' | 'getBoard'> & {
+  getEntities(ids: readonly string[]): Promise<Array<Entity | null>>;
+  searchRanked(query: RankedSearchQuery): Promise<RankedSearchResult>;
+};
+
+const trashed = (row: { deletedAt?: number | null } | null | undefined) => row?.deletedAt != null;
 
 function blank(row: EntityRow): EntityRow {
   return { ...row, title: IN_THE_TRASH, content: '', plainText: IN_THE_TRASH, props: {}, linkTargets: [], hostId: null, parentId: null };
@@ -73,6 +92,12 @@ function visibleReader(reader: BackendReader): BackendReader {
       const roles = rows.roles.filter((role) => !hidden.has(role.relationId)).map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
       return { ...rows, entities, roles };
     },
+    listViews: reader.listViews.bind(reader),
+    queryBoard: async (query: Parameters<BackendReader['queryBoard']>[0]) => {
+      const rows = await reader.queryBoard(query);
+      const entities = rows.entities.map(({ id, kind, linkOrigin, updatedAt, deletedAt }) => ({ id, kind, linkOrigin, updatedAt, deletedAt, plainText: '' }));
+      return { ...rows, entities };
+    },
   } as BackendReader;
 }
 
@@ -82,5 +107,24 @@ export function visibleStore(transport: SqliteTransport): ReadingStore {
   const backend = {
     run: (attempt: Parameters<StorageBackend['run']>[0]) => inner.run((reader) => attempt(visibleReader(reader))),
   } as StorageBackend;
-  return new GraphStore(backend, { staging: null });
+  const store = new GraphStore(backend, { staging: null });
+  return {
+    getEntity: (id) => store.getEntity(id),
+    getRelations: (ids) => store.getRelations(ids),
+    getEntityRelations: (id) => store.getEntityRelations(id),
+    getEntities: (ids) =>
+      ids.length === 0
+        ? Promise.resolve([])
+        : inner.run(async (reader) => ({
+            result: (await visibleReader(reader).getEntities(ids)).map((row) => (row ? toEntity(row) : null)),
+            writes: null,
+          })),
+    searchRanked: async (query) => {
+      const reply = await transport.call({ op: 'searchRanked', ...query });
+      if (!reply.ok) throw new Error(`SQLite store: ${'error' in reply ? reply.error : 'unexpected conflict'}`);
+      return reply.data as RankedSearchResult;
+    },
+    listViews: () => store.listViews(),
+    getBoard: (id) => store.getBoard(id),
+  };
 }

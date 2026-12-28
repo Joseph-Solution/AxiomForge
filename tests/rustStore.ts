@@ -5,7 +5,7 @@
 
 import { afterAll } from 'bun:test';
 import { CString, dlopen, FFIType, suffix, type Pointer } from 'bun:ffi';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SqliteRequest, SqliteResponse, SqliteTransport } from '../src/store/tauriSqliteStore';
@@ -61,6 +61,11 @@ export function openRustDatabase(path: string): SqliteTransport & { callSync(req
     }
   };
   return { call: async (request) => callSync(request), callSync, close };
+}
+
+/** Switches agent access on for the notes in `folder`, so that the reader answers. */
+export function allowAgents(folder: string) {
+  writeFileSync(join(folder, 'agent-access.json'), '{"on":true}\n');
 }
 
 /** Runs one statement in a process of its own: a second SQLite in this one would, on macOS and Linux,

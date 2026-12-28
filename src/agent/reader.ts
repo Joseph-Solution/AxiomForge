@@ -3,14 +3,16 @@
 
 import './noIds';
 import { LIMITS, readEntity, type GetEntityRequest } from './getEntity';
+import { searchGraph, type SearchGraphRequest } from './searchGraph';
+import { readWhiteboard, type ReadWhiteboardRequest } from './readWhiteboard';
 import { visibleStore } from '../store/visibleStore';
 
 declare const __read: (request: string) => string;
 
 const store = visibleStore({ call: async (request) => JSON.parse(__read(JSON.stringify(request))) });
-/** Names and roles have no length of their own, so an answer cuts them. */
+/** Names, titles and roles have no length of their own, so an answer cuts them. */
 const cut = (key: string, value: unknown) =>
-  (key === 'name' || key === 'role') && typeof value === 'string' && value.length > 500
+  (key === 'name' || key === 'role' || key === 'title') && typeof value === 'string' && value.length > 500
     ? `${value.slice(0, 500).replace(/[\uD800-\uDBFF]$/, '')}…`
     : value;
 
@@ -42,6 +44,14 @@ const tools: Record<string, Tool> = {
         members: Math.max(1, LIMITS.members >> halvings),
       });
   },
+  search_graph: async (request) => {
+    const answer = await searchGraph(store, request as SearchGraphRequest);
+    return (halvings) => {
+      const kept = halvings === 0 ? answer.hits : answer.hits.slice(0, Math.max(1, answer.hits.length >> halvings));
+      return kept.length < answer.hits.length ? { hits: kept, more: true as const } : answer;
+    };
+  },
+  read_whiteboard: (request) => readWhiteboard(store, request as ReadWhiteboardRequest),
 };
 
 /** The call in hand, between its attempts. */

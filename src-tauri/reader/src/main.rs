@@ -34,7 +34,7 @@ const ACCESS_FILE: &str = "agent-access.json";
 const MAX_ACCESS: u64 = 65_536;
 const SWITCHED_OFF: &str = "Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.";
 const FAILED: &str = "The reader could not answer this request.";
-const TOO_SLOW: &str = "This note or relation is too large to be read in time: the reader stops a call after two seconds.";
+const TOO_SLOW: &str = "This is too large to be read in time: the reader stops a call after two seconds.";
 
 /// Whether `agent-access.json` allows reading: valid JSON with `"on": true`. Anything else is off.
 fn access_on(path: &Path) -> bool {
@@ -256,7 +256,11 @@ mod tests {
         let mut reader = Reader::new(path, FAILING, TIME_LIMIT);
         let mut call = |how: &str| reader.call("get_entity", how);
         assert_eq!([call("count"), call("count")], [Ok("1".into()), Ok("2".into())]);
-        for (how, sentence) in [("loop", TOO_SLOW), ("memory", FAILED), ("crash", FAILED)] {
+        for (how, sentence) in [
+            ("loop", "This is too large to be read in time: the reader stops a call after two seconds."),
+            ("memory", FAILED),
+            ("crash", FAILED),
+        ] {
             let start = Instant::now();
             assert_eq!(call(how), Err(sentence.into()), "{how}");
             assert!(start.elapsed() < TIME_LIMIT * 2, "{how}");

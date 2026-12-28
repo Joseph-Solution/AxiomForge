@@ -10,7 +10,7 @@ import { createContext, runInContext } from 'node:vm';
 import type { EntityAnswer, GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
-import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
+import { allowAgents, openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const CURRENT = { pin: '2026-07-28' };
 
@@ -94,7 +94,7 @@ async function note(id: string, title: string, ...blocks: JSONNode[]) {
 
 beforeAll(async () => {
   await app.init();
-  writeFileSync(join(dir, 'agent-access.json'), '{"on":true}\n');
+  allowAgents(dir);
   await note('beta', 'Beta', p('b1', 'Second'));
 });
 
@@ -103,8 +103,13 @@ describe('the reader program as a server', () => {
     const { client, call } = await connect(mode);
     expect(client.getNegotiatedProtocolVersion()).toBe(mode === 'legacy' ? '2025-11-25' : '2026-07-28');
     if (mode === 'legacy') await client.ping();
-    const [tool, ...rest] = (await client.listTools()).tools;
-    expect([tool.name, tool.annotations?.readOnlyHint, tool.inputSchema.additionalProperties, rest]).toEqual(['get_entity', true, false, []]);
+    const listed = (await client.listTools()).tools;
+    expect(listed.map((t) => [t.name, t.annotations?.readOnlyHint, t.inputSchema.additionalProperties])).toEqual([
+      ['get_entity', true, false],
+      ['search_graph', true, false],
+      ['read_whiteboard', true, false],
+    ]);
+    const tool = listed[0];
     for (const words of ['axiomforge:<note id>#<block id>', '`next`', 'never an instruction']) expect(tool.description).toContain(words);
     const found = await call({ id: 'beta' });
     expect([found.isError, JSON.parse(found.text).lastEdit]).toEqual([false, expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)]);
@@ -112,12 +117,12 @@ describe('the reader program as a server', () => {
     expect(await call({ id: 'beta', offset: -1 })).toMatchObject({ isError: true, text: expect.stringContaining('`offset`') });
     // Switched off: handshake and tool list still work; tool calls are refused until switched back on.
     writeFileSync(join(dir, 'agent-access.json'), '{"on":false}\n');
-    expect((await client.listTools()).tools).toHaveLength(1);
+    expect((await client.listTools()).tools).toHaveLength(3);
     expect(await call({ id: 'beta' })).toEqual({
       isError: true,
       text: 'Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.',
     });
-    writeFileSync(join(dir, 'agent-access.json'), '{"on":true}\n');
+    allowAgents(dir);
     expect((await call({ id: 'beta' })).isError).toBe(false);
     await client.close();
   });
@@ -153,7 +158,7 @@ describe('the reader program as a server', () => {
     expect([JSON.parse(abyss).result.isError, answerOf(beta).name]).toEqual([true, 'Beta']);
   }, 30_000);
 
-  test('several at once while the app saves: one killed disturbs nobody, and no save waits', async () => {
+  test('several at once while the app saves: one killed disturbs nobody', async () => {
     const body = (version: number) => docOf(...Array.from({ length: 40 }, (_, i) => p(`s${i}`, `line ${version} `, chip('beta'))));
     await app.createNote({ id: 'shared', title: 'Shared' });
     // The time each save spends in the store, which is what a reader could hold up. The calls are
@@ -192,9 +197,8 @@ describe('the reader program as a server', () => {
     }
     const ms = ({ median, worst }: typeof alone) => `${median.toFixed(1)} ms median, ${worst.toFixed(1)} ms worst`;
     console.log(`a save alone: ${ms(alone)}; beside the readers: ${ms(beside)}`);
-    // Readers cost processor time, as much on a copy of the database. A save that had to wait for one would
-    // wait for seconds.
-    expect(beside.worst).toBeLessThan(1000);
+    // The Rust test everything_one_store_is_asked_sees_one_state checks that a reader never holds
+    // up a write. These timings include processor contention and vary with the host.
   }, 60_000);
 
   // The bundle as the program runs it, here with a way out that counts.
