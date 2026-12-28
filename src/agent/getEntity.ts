@@ -10,6 +10,7 @@ import type { RoleWithTarget } from '../store/interface';
 import { IN_THE_TRASH, type ReadingStore } from '../store/visibleStore';
 
 export const LIMITS = { text: 12_000, relations: 50, members: 20 };
+export type Limits = typeof LIMITS;
 
 export interface GetEntityRequest {
   id: string;
@@ -63,42 +64,50 @@ export interface EntityAnswer {
 
 export const NOT_FOUND = { error: 'There is no note or relation with that id.' };
 
-export async function getEntity(store: ReadingStore, request: GetEntityRequest): Promise<EntityAnswer | typeof NOT_FOUND> {
+/** One request at any size: what it needs of the store is read here, once, and the function only cuts. */
+export async function readEntity(store: ReadingStore, request: GetEntityRequest): Promise<(limits: Limits) => EntityAnswer | typeof NOT_FOUND> {
   const entity = await store.getEntity(request.id);
-  if (!entity || entity.deletedAt != null) return NOT_FOUND;
+  if (!entity || entity.deletedAt != null) return () => NOT_FOUND;
   const { id, kind, updatedAt: changed } = entity;
   const stale = request.changed != null && request.changed !== changed;
   const asked: GetEntityRequest = stale ? { id } : request;
   const own = kind === 'relation' ? (await store.getRelations([id]))[0].roles : null;
-  const answer: EntityAnswer = { id, kind, name: own ? relationName(entity, own) : getDisplayName(entity), changed };
-  if (stale) answer.noteChanged = true;
+  const name = own ? relationName(entity, own) : getDisplayName(entity);
 
   // A continuation answers only what it continues.
   const moreText = asked.offset != null;
   const moreLists = !moreText && (asked.relationsFrom != null || asked.membersFrom != null);
-  if (!moreLists) Object.assign(answer, page(await markdown(store, entity.content), asked, changed));
-  if (moreText) return answer;
+  const body = moreLists ? null : await markdown(store, entity.content);
+  const all = !moreText && (!moreLists || asked.relationsFrom != null) ? await store.getEntityRelations(id) : null;
 
-  if (own && (!moreLists || asked.membersFrom != null)) {
-    const from = asked.membersFrom ?? 0;
-    answer.members = own.slice(from, from + LIMITS.members).map(member);
-    const count = own.length - from - LIMITS.members;
-    if (count > 0) answer.moreMembers = { count, next: { id, changed, membersFrom: from + LIMITS.members } };
-  }
-  if (!moreLists || asked.relationsFrom != null) {
-    const from = asked.relationsFrom ?? 0;
-    const all = await store.getEntityRelations(id);
-    answer.relations = all.slice(from, from + LIMITS.relations).map(({ relation, roles }) => {
-      const found: RelationAnswer = { id: relation.id, name: relationName(relation, roles), members: roles.slice(0, LIMITS.members).map(member) };
-      const count = roles.length - LIMITS.members;
-      if (count > 0) found.moreMembers = { count, next: { id: relation.id, changed: relation.updatedAt, membersFrom: LIMITS.members } };
-      return found;
-    });
-    const count = all.length - from - LIMITS.relations;
-    if (count > 0) answer.moreRelations = { count, next: { id, changed, relationsFrom: from + LIMITS.relations } };
-  }
-  return answer;
+  return (limits) => {
+    const answer: EntityAnswer = { id, kind, name, changed };
+    if (stale) answer.noteChanged = true;
+    if (body) Object.assign(answer, page(body, asked, changed, limits.text));
+    if (moreText) return answer;
+
+    if (own && (!moreLists || asked.membersFrom != null)) {
+      const from = asked.membersFrom ?? 0;
+      answer.members = own.slice(from, from + limits.members).map(member);
+      const count = own.length - from - limits.members;
+      if (count > 0) answer.moreMembers = { count, next: { id, changed, membersFrom: from + limits.members } };
+    }
+    if (all) {
+      const from = asked.relationsFrom ?? 0;
+      answer.relations = all.slice(from, from + limits.relations).map(({ relation, roles }) => {
+        const found: RelationAnswer = { id: relation.id, name: relationName(relation, roles), members: roles.slice(0, limits.members).map(member) };
+        const count = roles.length - limits.members;
+        if (count > 0) found.moreMembers = { count, next: { id: relation.id, changed: relation.updatedAt, membersFrom: limits.members } };
+        return found;
+      });
+      const count = all.length - from - limits.relations;
+      if (count > 0) answer.moreRelations = { count, next: { id, changed, relationsFrom: from + limits.relations } };
+    }
+    return answer;
+  };
 }
+
+export const getEntity = async (store: ReadingStore, request: GetEntityRequest, limits: Limits = LIMITS) => (await readEntity(store, request))(limits);
 
 function member(role: RoleWithTarget): Member {
   if (role.target?.deletedAt != null) return { role: role.roleName, name: IN_THE_TRASH };
@@ -133,7 +142,7 @@ function prepare(node: JSONNode, targets: Set<string>): void {
  * The body as the app exports it, with every block's id as `^id` behind the sign, and each link as
  * `[[id|name]]`, `[[id#^block|name]]`, `[[in the Trash]]` or `[[missing]]`.
  */
-async function markdown(store: ReadingStore, content: string): Promise<{ signed: string; root: JSONNode | null }> {
+async function markdown(store: ReadingStore, content: string): Promise<Body> {
   const root = parseContent(content);
   const ids = new Set<string>();
   if (root) prepare(root, ids);
@@ -153,7 +162,14 @@ async function markdown(store: ReadingStore, content: string): Promise<{ signed:
       return `[[${targetId}${anchor}|${unsigned(textToMarkdown(alias ?? memberName({ target, targetBlockId })))}]]`;
     },
   });
-  return { signed, root };
+  return { ...segments(signed), root };
+}
+
+/** A body as text, cut into its blocks' segments. */
+interface Body {
+  text: string;
+  all: Segment[];
+  root: JSONNode | null;
 }
 
 /** Where a block's part of the text starts, and its marker ends. */
@@ -196,9 +212,8 @@ function blockIds(node: JSONNode | null, block: string, inside = false, ids = ne
   return ids;
 }
 
-/** At most LIMITS.text characters from where the request starts, cut after a block where one fits. */
-function page({ signed, root }: { signed: string; root: JSONNode | null }, asked: GetEntityRequest, changed: number): Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> {
-  const { text, all } = segments(signed);
+/** At most `most` characters from where the request starts, cut after a block where one fits. */
+function page({ text, all, root }: Body, asked: GetEntityRequest, changed: number, most: number): Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> {
   // A block id can be there twice: only its first place is named.
   const named = new Set<string>();
   const anchors = all.filter(({ id }) => !named.has(id) && named.add(id));
@@ -215,8 +230,8 @@ function page({ signed, root }: { signed: string; root: JSONNode | null }, asked
   if (!noBlock) from = Math.min(text.length, from + Math.max(0, asked.offset ?? 0));
 
   let cut = text.length;
-  if (cut - from > LIMITS.text) {
-    cut = all.findLast(({ end }) => end > from && end <= from + LIMITS.text)?.end ?? from + LIMITS.text;
+  if (cut - from > most) {
+    cut = all.findLast(({ end }) => end > from && end <= from + most)?.end ?? from + most;
     if (/[\uD800-\uDBFF]/.test(text[cut - 1])) cut--; // never inside a character
   }
   const answer: Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> = { text: text.slice(from, cut) };
