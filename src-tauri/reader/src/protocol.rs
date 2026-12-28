@@ -212,29 +212,17 @@ fn search_graph_schema() -> Value {
 }
 
 fn check_search_graph(arguments: &Value) -> Result<String, String> {
-    let Some(fields) = arguments.as_object().filter(|fields| fields.contains_key("query")) else {
+    let Some(fields) = arguments.as_object().filter(|f| f.contains_key("query")) else {
         return Err("Pass `query`, 1 to 200 characters to search for.".into());
     };
     for (name, value) in fields {
         match name.as_str() {
-            "query" => {
-                if !value.as_str().is_some_and(|text| {
-                    let count = text.chars().count();
-                    (1..=MAX_QUERY).contains(&count)
-                }) {
-                    return Err(format!("`query` must be a string of 1 to {MAX_QUERY} characters."));
-                }
-            }
-            "kind" => {
-                if !value.as_str().is_some_and(|kind| matches!(kind, "note" | "relation")) {
-                    return Err("`kind` must be \"note\" or \"relation\".".into());
-                }
-            }
-            "limit" => {
-                if !value.as_u64().is_some_and(|number| (1..=MAX_SEARCH_LIMIT).contains(&number)) {
-                    return Err(format!("`limit` must be a whole number from 1 to {MAX_SEARCH_LIMIT}."));
-                }
-            }
+            "query" if value.as_str().is_some_and(|t| (1..=MAX_QUERY).contains(&t.chars().count())) => {}
+            "query" => return Err(format!("`query` must be a string of 1 to {MAX_QUERY} characters.")),
+            "kind" if value.as_str().is_some_and(|k| matches!(k, "note" | "relation")) => {}
+            "kind" => return Err("`kind` must be \"note\" or \"relation\".".into()),
+            "limit" if value.as_u64().is_some_and(|n| (1..=MAX_SEARCH_LIMIT).contains(&n)) => {}
+            "limit" => return Err(format!("`limit` must be a whole number from 1 to {MAX_SEARCH_LIMIT}.")),
             _ => {
                 let name: String = name.chars().take(40).collect();
                 return Err(format!("There is no field `{name}`. search_graph takes query, kind and limit."));
