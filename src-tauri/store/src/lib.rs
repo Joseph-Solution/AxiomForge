@@ -258,6 +258,13 @@ pub enum Request {
         #[serde(default)]
         with_text: bool,
     },
+    /// Ranked search for the agents' reader (`search::search_ranked`), over the existing indexes.
+    SearchRanked {
+        terms: Vec<String>,
+        phrase: Option<String>,
+        kind: Option<String>,
+        limit: usize,
+    },
     /// `expected_version`: the version every read of this call saw; null for a blind write.
     // Boxed: the write set is far larger than any other request.
     Commit { expected_version: Option<i64>, writes: Box<WriteSet> },
@@ -922,6 +929,9 @@ fn read_request(tx: &Connection, request: Request) -> Result<String> {
             }
             listed.sort_unstable_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
             serde_json::to_string(&listed)?
+        }
+        Request::SearchRanked { terms, phrase, kind, limit } => {
+            serde_json::to_string(&search::search_ranked(tx, &terms, phrase.as_deref(), kind.as_deref(), limit)?)?
         }
         Request::Commit { .. } | Request::SetUiState { .. } => unreachable!("writes are not reads"),
     })

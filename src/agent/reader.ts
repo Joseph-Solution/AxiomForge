@@ -3,6 +3,7 @@
 
 import './noIds';
 import { getEntity, LIMITS, type GetEntityRequest } from './getEntity';
+import { searchGraph, SEARCH_LIMITS, type SearchGraphRequest } from './searchGraph';
 import { visibleStore } from '../store/visibleStore';
 
 declare const __read: (request: string) => string;
@@ -37,6 +38,11 @@ const tools: Record<string, Tool> = {
     LIMITS.relations = Math.max(1, full.relations >> halvings);
     LIMITS.members = Math.max(1, full.members >> halvings);
     return getEntity(store, request as GetEntityRequest);
+  },
+  search_graph: (request, halvings) => {
+    const asked = request as SearchGraphRequest;
+    const limit = Math.max(1, (asked.limit ?? SEARCH_LIMITS.defaultLimit) >> halvings);
+    return searchGraph(store, { ...asked, limit });
   },
 };
 

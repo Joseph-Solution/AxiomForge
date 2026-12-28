@@ -4,16 +4,36 @@
 // plainText may still hold such a name, so names that come from the text are derived again.
 
 import { extractChips, rewriteChips, type ChipRef } from '../core/tiptap';
+import type { Entity, EntityKind } from '../core/types';
 import type { BackendReader, EntityRow, StorageBackend } from './backend';
 import { GraphStore } from './graphStore';
 import { GraphTx } from './graphTx';
 import type { IGraphStore } from './interface';
 import { LinkNames } from './linkNames';
+import { toEntity } from './storeHelpers';
 import { SqliteBackend, type SqliteTransport } from './tauriSqliteStore';
 
 export const IN_THE_TRASH = 'in the Trash';
 
-export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'>;
+export interface RankedSearchQuery {
+  terms: readonly string[];
+  phrase?: string;
+  kind?: EntityKind;
+  limit: number;
+}
+
+export interface RankedSearchResult {
+  ids: string[];
+  idfs: number[];
+  total: number;
+  more: boolean;
+  incomplete: boolean;
+}
+
+export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'> & {
+  getEntities(ids: readonly string[]): Promise<Array<Entity | null>>;
+  searchRanked(query: RankedSearchQuery): Promise<RankedSearchResult>;
+};
 
 const trashed = (row: EntityRow | null | undefined) => row?.deletedAt != null;
 
@@ -82,5 +102,22 @@ export function visibleStore(transport: SqliteTransport): ReadingStore {
   const backend = {
     run: (attempt: Parameters<StorageBackend['run']>[0]) => inner.run((reader) => attempt(visibleReader(reader))),
   } as StorageBackend;
-  return new GraphStore(backend, { staging: null });
+  const store = new GraphStore(backend, { staging: null });
+  return {
+    getEntity: (id) => store.getEntity(id),
+    getRelations: (ids) => store.getRelations(ids),
+    getEntityRelations: (id) => store.getEntityRelations(id),
+    getEntities: (ids) =>
+      ids.length === 0
+        ? Promise.resolve([])
+        : inner.run(async (reader) => ({
+            result: (await visibleReader(reader).getEntities(ids)).map((row) => (row ? toEntity(row) : null)),
+            writes: null,
+          })),
+    searchRanked: async (query) => {
+      const reply = await transport.call({ op: 'searchRanked', ...query });
+      if (!reply.ok) throw new Error(`SQLite store: ${'error' in reply ? reply.error : 'unexpected conflict'}`);
+      return reply.data as RankedSearchResult;
+    },
+  };
 }

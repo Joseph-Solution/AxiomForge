@@ -5,6 +5,10 @@
 //! is exactly the browser store's. They may return too many rows, never too few.
 //! See docs/architecture/data-model.md (Search indexes).
 
+use std::collections::HashMap;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
 /// What search matches an entity against: its title and body text, lowercased in Rust (Unicode-
 /// aware; SQLite's lower() is ASCII-only), so the indexes and the final check agree exactly.
 pub fn search_text(title: Option<&str>, plain_text: &str) -> String {
@@ -130,6 +134,161 @@ impl Candidates {
         }
         params
     }
+}
+
+/// Bounds for agent ranked search (`search_ranked`): deterministic, so both engines match, and small
+/// enough to stay well within two seconds on 10,000 notes even for ubiquitous words.
+const MAX_POSTINGS: usize = 20_000;
+const MAX_CANDIDATES: usize = 2_000;
+const MAX_TOTAL: usize = 1_000;
+const MAX_RETURNED: usize = 120;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedSearch {
+    pub ids: Vec<String>,
+    pub idfs: Vec<f64>,
+    pub total: usize,
+    pub more: bool,
+    pub incomplete: bool,
+}
+
+/// One term's FTS5 query on the index that holds it: short (1-2 chars) or trigram (3+ chars).
+fn term_index_query(term: &str) -> Option<(bool, String)> {
+    let mut chars = term.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (None, ..) => None,
+        (Some(first), None, _) => Some((true, format!("{}*", pair_token(first, None)))),
+        (Some(first), second, None) => Some((true, pair_token(first, second))),
+        _ => Some((false, format!("\"{}\"", term.replace('"', "\"\"")))),
+    }
+}
+
+/// Ranked agent search over the existing FTS5 indexes (`entity_search` and `entity_search_short`).
+/// Any term may match; rare terms count more (`ln((N + 2) / (df + 1))`), name matches count 2x text
+/// matches, and a whole-query phrase match ranks ahead of scattered words. Excludes Trash and bare links.
+pub fn search_ranked(
+    tx: &Connection,
+    terms: &[String],
+    phrase: Option<&str>,
+    kind: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<RankedSearch> {
+    if terms.is_empty() {
+        return Ok(RankedSearch { ids: Vec::new(), idfs: Vec::new(), total: 0, more: false, incomplete: false });
+    }
+    let total_docs: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM entities WHERE deleted_at IS NULL AND link_origin IS NOT 'inline' AND (?1 IS NULL OR kind = ?1)",
+        params![kind],
+        |row| row.get(0),
+    )?;
+    let total_docs = total_docs.max(0) as usize;
+
+    let mut short_stmt = tx.prepare_cached("SELECT rowid FROM entity_search_short WHERE entity_search_short MATCH ?1 LIMIT ?2")?;
+    let mut long_stmt = tx.prepare_cached("SELECT rowid FROM entity_search WHERE entity_search MATCH ?1 LIMIT ?2")?;
+    let mut coarse: HashMap<i64, f64> = HashMap::new();
+    let mut idfs: Vec<f64> = Vec::with_capacity(terms.len());
+    let mut incomplete = false;
+    let posting_limit = (MAX_POSTINGS + 1) as i64;
+
+    for term in terms {
+        let Some((is_short, query)) = term_index_query(term) else {
+            idfs.push(0.0);
+            continue;
+        };
+        let stmt = if is_short { &mut short_stmt } else { &mut long_stmt };
+        let rowids: Vec<i64> = stmt.query_map(params![query, posting_limit], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let hit_cap = rowids.len() > MAX_POSTINGS;
+        if hit_cap {
+            incomplete = true;
+        }
+        let df = rowids.len().min(MAX_POSTINGS);
+        let n = total_docs.max(df);
+        let idf = ((n + 2) as f64 / (df + 1) as f64).ln();
+        idfs.push(idf);
+        for rowid in rowids.into_iter().take(MAX_POSTINGS) {
+            *coarse.entry(rowid).or_insert(0.0) += idf;
+        }
+    }
+
+    if coarse.is_empty() {
+        return Ok(RankedSearch { ids: Vec::new(), idfs, total: 0, more: false, incomplete });
+    }
+
+    let mut candidate_ids: Vec<(i64, f64)> = coarse.into_iter().collect();
+    if candidate_ids.len() > MAX_CANDIDATES {
+        incomplete = true;
+        let cmp = |a: &(i64, f64), b: &(i64, f64)| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0));
+        candidate_ids.select_nth_unstable_by(MAX_CANDIDATES, cmp);
+        candidate_ids.truncate(MAX_CANDIDATES);
+    }
+
+    let full_idf: f64 = idfs.iter().sum();
+    let mut row_stmt = tx.prepare_cached(
+        "SELECT id, kind, title, link_origin, updated_at, deleted_at, plain_text FROM entities WHERE rowid = ?1",
+    )?;
+    let mut scored: Vec<(f64, i64, String)> = Vec::new();
+    for (rowid, _) in candidate_ids {
+        let row = row_stmt
+            .query_row(params![rowid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })
+            .optional()?;
+        let Some((id, row_kind, title, link_origin, updated_at, deleted_at, plain_text)) = row else { continue };
+        if deleted_at.is_some() || link_origin.as_deref() == Some("inline") {
+            continue;
+        }
+        if kind.is_some_and(|wanted| wanted != row_kind) {
+            continue;
+        }
+        let name_lower = match title.as_deref().filter(|t| !crate::is_blank(t)) {
+            Some(t) => t.to_lowercase(),
+            None => crate::first_chars(plain_text.split('\n').next().unwrap_or("")).to_lowercase(),
+        };
+        let text_lower = plain_text.to_lowercase();
+        let mut score = 0.0;
+        for (term, &idf) in terms.iter().zip(&idfs) {
+            if term.is_empty() {
+                continue;
+            }
+            if name_lower.contains(term.as_str()) {
+                score += 2.0 * idf;
+            } else if text_lower.contains(term.as_str()) {
+                score += idf;
+            }
+        }
+        if score == 0.0 {
+            continue;
+        }
+        if let Some(phrase) = phrase {
+            if name_lower.contains(phrase) {
+                score += 3.0 * full_idf;
+            } else if text_lower.contains(phrase) {
+                score += 2.0 * full_idf;
+            }
+        }
+        scored.push((score, updated_at, id));
+    }
+
+    let more = scored.len() > MAX_TOTAL || incomplete;
+    let total = scored.len().min(MAX_TOTAL);
+    let take = limit.clamp(1, MAX_RETURNED).min(scored.len());
+    if take < scored.len() {
+        let cmp = |a: &(f64, i64, String), b: &(f64, i64, String)| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2));
+        scored.select_nth_unstable_by(take, cmp);
+        scored.truncate(take);
+    }
+    scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
+    let ids = scored.into_iter().map(|(_, _, id)| id).collect();
+    Ok(RankedSearch { ids, idfs, total, more, incomplete })
 }
 
 #[cfg(test)]
