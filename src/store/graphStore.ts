@@ -130,6 +130,13 @@ export interface GraphStoreOptions {
   stagingKey?: string;
 }
 
+/** Whether a slot is as an undo or redo expects it (RoleCheck). */
+function isAsExpected(role: RelationRole, expect: NonNullable<RoleCheck['expect']>): boolean {
+  if (expect === 'present') return true;
+  const { roleName, targetId = role.targetId, targetBlockId = role.targetBlockId } = expect;
+  return role.roleName === roleName && role.targetId === targetId && (role.targetBlockId || null) === (targetBlockId || null);
+}
+
 export class GraphStore implements IGraphStore {
   protected readonly backend: StorageBackend;
   private readonly clock: () => number;
@@ -602,6 +609,9 @@ export class GraphStore implements IGraphStore {
       // The member first; a check below that throws leaves it unwritten too.
       if (input.newTarget) await putNewNote(tx, now, input.targetId, input.newTarget.title, titleStamp);
       if (input.undoing && input.restoreTarget) await restoreCascade(tx, now, input.targetId);
+      if (input.keepExisting) {
+        for (const id of [input.relationId, input.targetId]) if (!(await isActiveId(tx, id))) throw new StateChangedError([id]);
+      }
       let revive = false;
       if (input.undoing) {
         const found = await tx.getEntity(input.relationId);
@@ -619,6 +629,8 @@ export class GraphStore implements IGraphStore {
       }
       if (input.id && (await tx.getRole(input.id))) throw new StateChangedError([input.id]); // already back
       const existing = await rolesOf(tx, rel.id);
+      const held = input.keepExisting && existing.find((r) => r.targetId === input.targetId && !r.targetBlockId);
+      if (held) return held;
       const role: RelationRole = {
         id: input.id ?? newId(),
         relationId: rel.id,
@@ -638,9 +650,7 @@ export class GraphStore implements IGraphStore {
   async patchRole(roleId: string, patch: RolePatch, { expect }: RoleCheck = {}): Promise<RelationRole> {
     return this.write(async (tx) => {
       const role = await tx.getRole(roleId);
-      if (expect && (!role || !(await isActiveId(tx, role.relationId)) || (typeof expect === 'object' && role.roleName !== expect.roleName))) {
-        throw new StateChangedError([roleId]);
-      }
+      if (expect && (!role || !(await isActiveId(tx, role.relationId)) || !isAsExpected(role, expect))) throw new StateChangedError([roleId]);
       if (!role) throw new Error(`Role not found: ${roleId}`);
       await requireActive(tx, role.relationId);
       const changes: RolePatch = {};
@@ -662,9 +672,7 @@ export class GraphStore implements IGraphStore {
   async unlinkRole(roleId: string, { expect, undoingAdd, deleteTarget }: UnlinkRoleOptions = {}): Promise<RelationRole | null> {
     return this.write(async (tx) => {
       const role = await tx.getRole(roleId);
-      if (expect && (!role || !(await isActiveId(tx, role.relationId)) || (typeof expect === 'object' && role.roleName !== expect.roleName))) {
-        throw new StateChangedError([roleId]);
-      }
+      if (expect && (!role || !(await isActiveId(tx, role.relationId)) || !isAsExpected(role, expect))) throw new StateChangedError([roleId]);
       if (!role) return null;
       tx.deleteRole(role);
       const rel = await tx.getEntity(role.relationId);

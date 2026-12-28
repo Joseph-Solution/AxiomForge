@@ -80,11 +80,11 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     return true;
   }, [cancelBox, setDragged, drawLineRef]);
 
-  /** The note card that letting go at a point of the window would link `from` to: the one the user sees there. */
+  /** The card or hub that letting go at a point of the window would link `from` to: the one the user sees there. */
   const targetAt = (from: string, { x, y }: Point) => {
     const id = pieceOn(document.elementFromPoint(x, y), toWorld(x, y));
     const node = id ? nodesById.get(id) : undefined;
-    return node?.shape === 'card' && node.id !== from ? node : null;
+    return node && node.id !== from ? node : null;
   };
   /** Draws the line to the pointer's last place, and marks what is there now. */
   const aim = () => {
@@ -113,7 +113,7 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     if (!d.at && !isDrag(event.clientX - d.startX, event.clientY - d.startY)) return void (d.linkHandle.isConnected && onLinkPress(d.id, d.linkHandle));
     const source = nodesById.get(d.id);
     const target = targetAt(d.id, { x: event.clientX, y: event.clientY });
-    if (source && target) onLink({ viewId: viewId!, sourceId: source.id, targetId: target.id, sourceName: source.label, targetName: target.label });
+    if (source && target) onLink({ viewId: viewId!, sourceId: source.id, targetId: target.id, sourceName: source.label, targetName: target.label, toHub: target.shape === 'hub' });
   };
   const latest = useLatest({ onError, linkMove, linkUp });
 
