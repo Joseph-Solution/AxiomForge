@@ -15,6 +15,8 @@ use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::agent_reader;
+
 /// Set by `bun run e2e`: the file to save to, with the suggested name's extension, instead of asking with
 /// a dialog it can't drive.
 const SAVE_PATH_ENV: &str = "AXIOMFORGE_SAVE_PATH";
@@ -53,19 +55,36 @@ impl AgentAccess {
     fn path(&self) -> MutexGuard<'_, PathBuf> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    pub fn refresh_reader(&self) {
+        let path = self.path();
+        if let Some(bytes) = agent_reader::EMBEDDED {
+            let reader = path.with_file_name(agent_reader::NAME);
+            let installed = if access_on(&path) { agent_reader::install(&reader, bytes).is_ok() } else { reader.is_file() };
+            if installed {
+                agent_reader::clean_old(path.parent().expect("switch is beside the database"));
+            }
+        }
+    }
 }
 
 #[tauri::command(async)]
-pub fn read_agent_access(state: State<'_, AgentAccess>) -> bool {
-    access_on(&state.path())
+pub fn read_agent_access(state: State<'_, AgentAccess>) -> Option<PathBuf> {
+    let path = state.path();
+    access_on(&path).then(|| path.with_file_name(agent_reader::NAME))
 }
 
 #[tauri::command(async)]
-pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<bool, String> {
+pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<Option<PathBuf>, String> {
     let bytes: &[u8] = if on { b"{\"on\":true}\n" } else { b"{\"on\":false}\n" };
     let path = state.path();
+    let reader = path.with_file_name(agent_reader::NAME);
+    if on {
+        let embedded = agent_reader::EMBEDDED.ok_or("This build has no reader.")?;
+        agent_reader::install(&reader, embedded).map_err(|error| format!("Could not copy the reader: {error}"))?;
+    }
     write_whole(&path, bytes).map_err(|error| format!("Could not save this setting, so nothing changed: {error}"))?;
-    Ok(on)
+    Ok(on.then_some(reader))
 }
 
 /// Write to a temporary name beside `path`, flush it to the disk, then rename it: a full disk or a crash

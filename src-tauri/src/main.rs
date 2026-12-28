@@ -8,6 +8,7 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_reader;
 mod files;
 #[cfg(windows)]
 mod text_menu;
@@ -88,7 +89,7 @@ fn store_call(state: tauri::State<'_, AppStore>, request: String) -> Result<Stri
 /// it is tied to this app folder too, never to the identifier.
 fn data_dirs(app: &tauri::App) -> tauri::Result<(PathBuf, PathBuf)> {
     if let Some(dir) = std::env::var_os(DATA_DIR_ENV) {
-        let dir = PathBuf::from(dir);
+        let dir = std::path::absolute(dir)?;
         return Ok((dir.clone(), dir.join("webview")));
     }
     let folder = data_folder(is_dev_build());
@@ -223,6 +224,8 @@ fn main() {
                 }
             })?;
             let _ = window.show();
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || handle.state::<files::AgentAccess>().refresh_reader());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

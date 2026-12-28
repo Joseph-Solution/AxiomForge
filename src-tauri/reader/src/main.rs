@@ -2,7 +2,7 @@
 //! TypeScript (src/agent, bundled into dist-agent/) in QuickJS, whose one way out is a `ReadStore`.
 //!
 //! `axiomforge-reader <data folder>`: an MCP server on standard input and output (protocol.rs). Each tool
-//! call is one read transaction, stopped after `TIME_LIMIT`. There is no default folder.
+//! call is one read transaction, stopped after `TIME_LIMIT`. With no argument, it reads beside itself.
 
 #![windows_subsystem = "windows"]
 
@@ -10,9 +10,9 @@ mod protocol;
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axiomforge_store::{ACCESS_FILE, ReadStore, access_on};
 use rquickjs::{Context, Function, Promise, Runtime};
@@ -31,6 +31,7 @@ const MAX_LINE: usize = 64 << 10;
 /// What an answer's text may take of a line of 100 KB, as it is written there; the rest is the envelope.
 const MAX_ANSWER: usize = 98_000;
 const SWITCHED_OFF: &str = "Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.";
+const UPDATED: &str = "AxiomForge was updated. Restart this agent to go on reading.";
 const FAILED: &str = "The reader could not answer this request.";
 const TOO_SLOW: &str = "This is too large to be read in time: the reader stops a call after two seconds.";
 
@@ -76,6 +77,7 @@ impl Engine {
 
 struct Reader {
     database: PathBuf,
+    image: Option<Image>,
     bundle: &'static str,
     time: Duration,
     engine: Option<Engine>,
@@ -83,7 +85,7 @@ struct Reader {
 
 impl Reader {
     fn new(database: PathBuf, bundle: &'static str, time: Duration) -> Reader {
-        Reader { database, bundle, time, engine: None }
+        Reader { database, image: None, bundle, time, engine: None }
     }
 
     /// One tool call: the answer as JSON, or a sentence saying why there is none.
@@ -95,6 +97,9 @@ impl Reader {
         let access = self.database.with_file_name(ACCESS_FILE);
         if !access_on(&access) {
             return Err(SWITCHED_OFF.into());
+        }
+        if self.image.as_ref().is_some_and(|image| !image.is_current()) {
+            return Err(UPDATED.into());
         }
         let answer = self.read(tool, request);
         before_send();
@@ -163,15 +168,42 @@ fn serve(mut input: impl BufRead, mut output: impl Write, mut reader: Reader) {
     }
 }
 
-fn main() {
-    let Some(folder) = std::env::args_os().nth(1) else {
-        eprintln!("usage: axiomforge-reader <data folder>");
-        std::process::exit(2);
+struct Image {
+    path: PathBuf,
+    stamp: (u64, SystemTime),
+}
+
+impl Image {
+    fn stamp(path: &Path) -> std::io::Result<(u64, SystemTime)> {
+        let info = std::fs::metadata(path)?;
+        Ok((info.len(), info.modified()?))
+    }
+
+    fn new(path: PathBuf) -> std::io::Result<Self> {
+        Ok(Self { stamp: Self::stamp(&path)?, path })
+    }
+
+    fn is_current(&self) -> bool {
+        Self::stamp(&self.path).is_ok_and(|stamp| stamp == self.stamp)
+    }
+}
+
+fn database_path(exe: &Path, folder: Option<&Path>) -> PathBuf {
+    folder.unwrap_or_else(|| exe.parent().expect("the executable has a folder")).join("axiomforge.sqlite")
+}
+
+fn main() -> std::io::Result<()> {
+    let image = Image::new(std::env::current_exe()?)?;
+    let folder = std::env::args_os().nth(1);
+    let database = database_path(&image.path, folder.as_deref().map(Path::new));
+    let serving = move || {
+        let mut reader = Reader::new(database, BUNDLE, TIME_LIMIT);
+        reader.image = Some(image);
+        serve(std::io::stdin().lock(), std::io::stdout().lock(), reader);
     };
-    let database = PathBuf::from(folder).join("axiomforge.sqlite");
-    let serving = move || serve(std::io::stdin().lock(), std::io::stdout().lock(), Reader::new(database, BUNDLE, TIME_LIMIT));
     let thread = std::thread::Builder::new().stack_size(2 * STACK_LIMIT).spawn(serving).expect("a thread starts");
     thread.join().expect("serving ends");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -187,6 +219,34 @@ mod tests {
         drop(axiomforge_store::Store::open(path.to_str().unwrap()).unwrap());
         std::fs::write(dir.join(ACCESS_FILE), r#"{"on":true}"#).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn the_default_folder_is_beside_the_executable() {
+        let exe = Path::new("home/reader/axiomforge-reader");
+        assert_eq!(database_path(exe, None), Path::new("home/reader/axiomforge.sqlite"));
+        assert_eq!(database_path(exe, Some(Path::new("scratch"))), Path::new("scratch/axiomforge.sqlite"));
+    }
+
+    #[test]
+    fn a_replaced_reader_refuses_calls_unless_the_switch_is_off() {
+        let (dir, path) = database("replaced");
+        let image = dir.join("reader");
+        std::fs::write(&image, b"old").unwrap();
+        let mut reader = Reader::new(path, BUNDLE, TIME_LIMIT);
+        reader.image = Some(Image::new(image.clone()).unwrap());
+        assert!(reader.call("get_entity", r#"{"id":"x"}"#).is_ok());
+        std::fs::write(&image, b"newer").unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(UPDATED.into()));
+        std::fs::write(&image, b"new").unwrap();
+        let old_time = reader.image.as_ref().unwrap().stamp.1;
+        let file = std::fs::OpenOptions::new().write(true).open(&image).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(old_time + Duration::from_secs(1))).unwrap();
+        drop(file);
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(UPDATED.into()));
+        std::fs::remove_file(dir.join(ACCESS_FILE)).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

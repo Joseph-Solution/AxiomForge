@@ -17,6 +17,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-single-instance = "2.5.5"
+tempfile = "3"
 
 # The versions tauri itself uses: the webview's own menu (src/text_menu.rs).
 [target.'cfg(windows)'.dependencies]
