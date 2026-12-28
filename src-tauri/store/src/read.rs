@@ -20,6 +20,8 @@ pub enum ReadRequest {
     QueryRelations { ids: Option<Vec<String>>, member_ids: Option<Vec<String>> },
     FollowNameLinks { ids: Vec<String>, known: Vec<String> },
     SearchRanked { terms: Vec<String>, phrase: Option<String>, kind: Option<String>, limit: usize },
+    ListViews {},
+    QueryBoard { view_id: String, depth: u32 },
 }
 
 impl From<ReadRequest> for Request {
@@ -29,6 +31,8 @@ impl From<ReadRequest> for Request {
             ReadRequest::QueryRelations { ids, member_ids } => Request::QueryRelations { ids, member_ids },
             ReadRequest::FollowNameLinks { ids, known } => Request::FollowNameLinks { ids, known },
             ReadRequest::SearchRanked { terms, phrase, kind, limit } => Request::SearchRanked { terms, phrase, kind, limit },
+            ReadRequest::ListViews {} => Request::ListViews {},
+            ReadRequest::QueryBoard { view_id, depth } => Request::QueryBoard { view_id, depth },
         }
     }
 }
@@ -104,7 +108,7 @@ impl ReadStore {
     pub fn handle(&self, request: &str) -> String {
         let answer = serde_json::from_str::<ReadRequest>(request).ok().and_then(|request| {
             let version = data_version(&self.conn).ok()?;
-            let data = read_request(&self.conn, request.into()).ok()?;
+            let data = read_request(&self.conn, request.into(), false).ok()?;
             Some(format!(r#"{{"ok":true,"version":{version},"data":{data}}}"#))
         });
         answer.unwrap_or_else(|| json!({ "ok": false, "error": ReadError::Unreadable.to_string() }).to_string())

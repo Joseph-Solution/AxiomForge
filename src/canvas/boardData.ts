@@ -19,7 +19,7 @@ export async function defaultWhiteboardId(store: IGraphStore): Promise<string> {
 }
 
 /** Everything the board renders, in one store read whatever its size (T1.11, docs/architecture/canvas.md#loading-a-board). */
-export async function loadBoardData(store: IGraphStore, viewId: string): Promise<BoardData> {
+export async function loadBoardData(store: Pick<IGraphStore, 'getBoard'>, viewId: string): Promise<BoardData> {
   const { placements, entities, relations } = await store.getBoard(viewId);
   return { placements, entities: new Map(entities.map((entity) => [entity.id, entity])), relations };
 }

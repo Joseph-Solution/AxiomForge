@@ -29,12 +29,12 @@ export interface RankedSearchResult {
   more: boolean;
 }
 
-export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'> & {
+export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations' | 'listViews' | 'getBoard'> & {
   getEntities(ids: readonly string[]): Promise<Array<Entity | null>>;
   searchRanked(query: RankedSearchQuery): Promise<RankedSearchResult>;
 };
 
-const trashed = (row: EntityRow | null | undefined) => row?.deletedAt != null;
+const trashed = (row: { deletedAt?: number | null } | null | undefined) => row?.deletedAt != null;
 
 function blank(row: EntityRow): EntityRow {
   return { ...row, title: IN_THE_TRASH, content: '', plainText: IN_THE_TRASH, props: {}, linkTargets: [], hostId: null, parentId: null };
@@ -92,6 +92,12 @@ function visibleReader(reader: BackendReader): BackendReader {
       const roles = rows.roles.filter((role) => !hidden.has(role.relationId)).map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
       return { ...rows, entities, roles };
     },
+    listViews: reader.listViews.bind(reader),
+    queryBoard: async (query: Parameters<BackendReader['queryBoard']>[0]) => {
+      const rows = await reader.queryBoard(query);
+      const entities = rows.entities.map(({ id, kind, linkOrigin, updatedAt, deletedAt }) => ({ id, kind, linkOrigin, updatedAt, deletedAt, plainText: '' }));
+      return { ...rows, entities };
+    },
   } as BackendReader;
 }
 
@@ -118,5 +124,7 @@ export function visibleStore(transport: SqliteTransport): ReadingStore {
       if (!reply.ok) throw new Error(`SQLite store: ${'error' in reply ? reply.error : 'unexpected conflict'}`);
       return reply.data as RankedSearchResult;
     },
+    listViews: () => store.listViews(),
+    getBoard: (id) => store.getBoard(id),
   };
 }

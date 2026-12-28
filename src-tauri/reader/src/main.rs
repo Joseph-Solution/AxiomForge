@@ -31,7 +31,7 @@ const MAX_LINE: usize = 64 << 10;
 /// What an answer's text may take of a line of 100 KB, as it is written there; the rest is the envelope.
 const MAX_ANSWER: usize = 98_000;
 const FAILED: &str = "The reader could not answer this request.";
-const TOO_SLOW: &str = "This note or relation is too large to be read in time: the reader stops a call after two seconds.";
+const TOO_SLOW: &str = "This is too large to be read in time: the reader stops a call after two seconds.";
 
 /// The store of the call being answered.
 type Current = Rc<RefCell<Option<ReadStore>>>;
@@ -203,7 +203,11 @@ mod tests {
         let mut reader = Reader::new(path, FAILING, TIME_LIMIT);
         let mut call = |how: &str| reader.call("get_entity", how);
         assert_eq!([call("count"), call("count")], [Ok("1".into()), Ok("2".into())]);
-        for (how, sentence) in [("loop", TOO_SLOW), ("memory", FAILED), ("crash", FAILED)] {
+        for (how, sentence) in [
+            ("loop", "This is too large to be read in time: the reader stops a call after two seconds."),
+            ("memory", FAILED),
+            ("crash", FAILED),
+        ] {
             let start = Instant::now();
             assert_eq!(call(how), Err(sentence.into()), "{how}");
             assert!(start.elapsed() < TIME_LIMIT * 2, "{how}");
