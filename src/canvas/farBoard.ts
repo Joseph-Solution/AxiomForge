@@ -33,6 +33,34 @@ export function pieceAt({ nodes, loops, labels }: DrawnBoard, { x, y }: Point): 
   return loop?.loop.id ?? labels.findLast(({ geometry }) => near(geometry.mid))?.edge.id ?? null;
 }
 
+const toSegment = (p: Point, a: Point, b: Point): number => {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+};
+
+/** The id (`data-board-id`) of the nearest line or loop within `reach` (world units) of `at`, or null. */
+export function lineAt({ edges, loops }: DrawnBoard, at: Point, reach: number): string | null {
+  let [hit, best] = [null as string | null, reach];
+  const near = (...pts: Point[]) => pts.some((p) => p.x >= at.x - best) && pts.some((p) => p.x <= at.x + best) && pts.some((p) => p.y >= at.y - best) && pts.some((p) => p.y <= at.y + best);
+  const pick = (id: string, d: number) => { if (d <= best) [hit, best] = [id, d]; };
+  const curve = (id: string, prev: Point, point: (t: number, u: number) => Point) => {
+    for (let i = 1, next = prev; i <= 24; i++, prev = next) pick(id, toSegment(at, prev, (next = point(i / 24, 1 - i / 24))));
+  };
+  for (const { edge, geometry } of edges) {
+    const { start, end } = geometry;
+    if (edge.bend === 0) { if (near(start, end)) pick(edge.id, toSegment(at, start, end)); continue; }
+    const c = curveControl(geometry);
+    if (near(start, c, end)) curve(edge.id, start, (t, u) => ({ x: u * u * start.x + 2 * u * t * c.x + t * t * end.x, y: u * u * start.y + 2 * u * t * c.y + t * t * end.y }));
+  }
+  for (const { loop, node } of loops) {
+    const { start, out, back, end } = loopGeometry(node, loop.index).curve;
+    if (near(start, out, back, end)) curve(loop.id, start, (t, u) => ({ x: u * u * u * start.x + 3 * u * u * t * out.x + 3 * u * t * t * back.x + t * t * t * end.x, y: u * u * u * start.y + 3 * u * u * t * out.y + 3 * u * t * t * back.y + t * t * t * end.y }));
+  }
+  return hit;
+}
+
 /** Only these of what is drawn, as elements over the painted board. Their lines are painted. */
 export function onlyPieces({ nodes, loops, labels }: DrawnBoard, ids: ReadonlySet<string>): DrawnBoard {
   return {

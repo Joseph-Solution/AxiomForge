@@ -132,7 +132,7 @@ export function useEntityActions(options: EntityActionsOptions) {
     async (entity: Pick<EntitySummary, 'id' | 'name'>, slots?: number) => {
       try {
         const step = deletedStep(graphStore, [entity.id], { label: `Deleted ${quoted(entity.name)}`, what: `the delete of ${quoted(entity.name)}` });
-        const done = graphStore.deleteEntity(entity.id, { slots });
+        const done = graphStore.deleteEntity(entity.id, slots === undefined ? undefined : { expect: 'active', slots });
         history.record(step, done);
         await done;
         intent.gone([entity.id]); // a slow read asked for earlier must not bring it back
@@ -140,7 +140,7 @@ export function useEntityActions(options: EntityActionsOptions) {
         showToast({ message: step.label, step, offer: 'undo' });
         await refresh();
       } catch (e) {
-        reportError(isRefusal(e) ? new UserNotice(`${quoted(entity.name)} has changed and is no longer that line, so it wasn’t deleted.`) : e);
+        reportError(slots !== undefined && isRefusal(e) ? new UserNotice(`${quoted(entity.name)} has changed and is no longer that line, so it wasn’t deleted.`) : e);
       }
     },
     [history, intent, refresh, reportError, selectedIdRef, setSelectedEntity, showToast],

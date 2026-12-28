@@ -13,7 +13,7 @@ import { graphStore } from '../store';
 import type { DrawLink, NewCard } from '../app/useEntityActions';
 import { ContextMenu } from '../ui/ContextMenu';
 import { openingOf, type MenuOpening } from '../ui/menu';
-import { relationName } from '../inspector/connections';
+import { listRelationName } from '../list/relationNames';
 import { UserNotice } from '../ui/notice';
 import { useGraphQuery } from '../ui/useGraphQuery';
 import { useLatest } from '../ui/useLatest';
@@ -25,7 +25,7 @@ import { FarLayer } from './FarLayer';
 import { LinkLayer, type DrawLine } from './LinkLayer';
 import { LinkPicker, type LinkPickState } from './LinkPicker';
 import { NewNoteTitles } from './NewNoteTitle';
-import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
+import { gridSpacing, isFar, lineAt, onlyPieces, pieceAt } from './farBoard';
 import { dataLoaded, holdAll, shownPlaces, shownSizes, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import { boardMenuSubject, groupMenu, lineMenu, nodeMenu, spaceMenu, type LineAction, type NodeAction, type SpaceAction } from './boardMenu';
 import { placementStep, type PlacementChange } from './placementSteps';
@@ -413,7 +413,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     setLinkPick(null);
     // The Menu key on the area: the board's menu, for the middle of the view.
     const at = event.button === -1 ? center() : toWorld(event.clientX, event.clientY);
-    const id = pieceOn(event.target as Element, event.button === -1 ? null : at);
+    const id = pieceOn(event.target as Element, event.button === -1 ? null : at) ?? (event.button !== -1 && drawn && event.target === viewportRef.current ? lineAt(drawn, at, 6 / viewport.k) : null);
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
@@ -430,7 +430,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     if (!found) return;
     endGroup(); // the Delete key must find nothing to act on
     viewportRef.current?.focus({ preventScroll: true }); // the line goes: Ctrl+Z is the board's
-    onDelete({ id, name: relationName(found.relation, found.roles) }, 2); // 2: not if it is a hub by now
+    onDelete({ id, name: listRelationName(found.relation, found.roles) }, 2); // 2: not if it is a hub by now
   };
   const onLineAction = (line: BoardEdge | BoardLoop, action: LineAction) => {
     if (action === 'open') onOpen(line.relationId);

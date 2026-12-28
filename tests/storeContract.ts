@@ -391,8 +391,12 @@ export function describeStoreContract(harness: StoreHarness): void {
 
         await expect(store.deleteEntity(hub.id, { slots: 2 })).rejects.toBeInstanceOf(StateChangedError);
         expect((await store.getEntity(hub.id))!.deletedAt).toBeNull();
-        await store.deleteEntity(link.id, { slots: 2 });
-        expect((await store.getEntity(link.id))!.deletedAt).toBeNumber();
+        await store.deleteEntity(link.id, { expect: 'active', slots: 2 });
+        const deleted = (await store.getEntity(link.id))!;
+        expect(deleted.deletedAt).toBeNumber();
+        // Already deleted: requiring active refuses instead of succeeding silently.
+        await expect(store.deleteEntity(link.id, { expect: 'active', slots: 2 })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(link.id))!.updatedAt).toBe(deleted.updatedAt);
       });
 
       test('changing an entity kind is rejected', async () => {
