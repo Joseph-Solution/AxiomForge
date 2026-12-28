@@ -1,7 +1,7 @@
 // get_entity: one note or relation as an agent reads it, cut to size, with what to ask for the rest
 // (docs/architecture/agent-access.md). Names, relations and Markdown are the app's own functions.
 
-import { chipAlias, getDisplayName, parseContent, type JSONNode } from '../core/tiptap';
+import { chipAlias, getDisplayName, parseContent, RELATION_LINK_NODE, type JSONNode } from '../core/tiptap';
 import type { Entity } from '../core/types';
 import { memberName, relationName } from '../inspector/connections';
 import { bodyToMarkdown, markdownBlockId } from '../markdown/body';
@@ -76,7 +76,7 @@ export async function getEntity(store: ReadingStore, request: GetEntityRequest):
   // A continuation answers only what it continues.
   const moreText = asked.offset != null;
   const moreLists = !moreText && (asked.relationsFrom != null || asked.membersFrom != null);
-  if (!moreLists) Object.assign(answer, page(await markdown(store, entity.content), entity.content, asked, changed));
+  if (!moreLists) Object.assign(answer, page(await markdown(store, entity.content), asked, changed));
   if (moreText) return answer;
 
   if (own && (!moreLists || asked.membersFrom != null)) {
@@ -108,18 +108,39 @@ function member(role: RoleWithTarget): Member {
 }
 
 /**
- * The body as the app exports it, with every block's id as `^id` (a writer's own reads `\^`), and each
- * link as `[[id|name]]`, `[[id#^block|name]]`, `[[in the Trash]]` or `[[missing]]`.
+ * The reader's own sign before each `^id` the Markdown function writes. No note's text holds it: it is
+ * taken out of the body and the names first, so a writer's own `^x` is never a block's marker.
  */
-async function markdown(store: ReadingStore, content: string): Promise<string> {
-  const chips: JSONNode[] = [];
-  bodyToMarkdown(content, { chip: (chip) => (chips.push(chip), ''), isLinked: () => false });
-  const targets = new Map<string, Entity | null>();
-  for (const chip of chips) {
-    const targetId = String(chip.attrs?.targetId ?? '');
-    if (!targets.has(targetId)) targets.set(targetId, await store.getEntity(targetId));
+const SIGN = '\u0000';
+const unsigned = (text: string) => text.replaceAll(SIGN, '');
+const childrenOf = (node: JSONNode): JSONNode[] => (Array.isArray(node.content) ? node.content : []);
+
+/** Takes the sign out of a parsed body, and gathers the ids its chips point at. */
+function prepare(node: JSONNode, targets: Set<string>): void {
+  if (typeof node.text === 'string') node.text = unsigned(node.text);
+  const marks = Array.isArray(node.marks) ? (node.marks as JSONNode[]) : [];
+  for (const { attrs } of [node, ...marks]) {
+    for (const key in attrs) {
+      const value = attrs[key];
+      if (typeof value === 'string') attrs[key] = unsigned(value);
+    }
   }
-  return bodyToMarkdown(content, {
+  if (node.type === RELATION_LINK_NODE) targets.add(String(node.attrs?.targetId ?? ''));
+  for (const child of childrenOf(node)) prepare(child, targets);
+}
+
+/**
+ * The body as the app exports it, with every block's id as `^id` behind the sign, and each link as
+ * `[[id|name]]`, `[[id#^block|name]]`, `[[in the Trash]]` or `[[missing]]`.
+ */
+async function markdown(store: ReadingStore, content: string): Promise<{ signed: string; root: JSONNode | null }> {
+  const root = parseContent(content);
+  const ids = new Set<string>();
+  if (root) prepare(root, ids);
+  const targets = new Map<string, Entity | null>();
+  for (const targetId of ids) targets.set(targetId, await store.getEntity(targetId));
+  const signed = bodyToMarkdown(root ?? unsigned(content), {
+    sign: SIGN,
     isLinked: () => true,
     chip: (chip) => {
       const targetId = String(chip.attrs?.targetId ?? '');
@@ -129,9 +150,10 @@ async function markdown(store: ReadingStore, content: string): Promise<string> {
       if (target.deletedAt != null) return `[[${IN_THE_TRASH}]]`;
       const targetBlockId = typeof chip.attrs?.targetBlockId === 'string' ? chip.attrs.targetBlockId : null;
       const anchor = targetBlockId ? `#^${markdownBlockId(targetBlockId)}` : '';
-      return `[[${targetId}${anchor}|${textToMarkdown(alias ?? memberName({ target, targetBlockId }))}]]`;
+      return `[[${targetId}${anchor}|${unsigned(textToMarkdown(alias ?? memberName({ target, targetBlockId })))}]]`;
     },
   });
+  return { signed, root };
 }
 
 /** Where a block's part of the text starts, and its marker ends. */
@@ -141,17 +163,19 @@ interface Segment {
   end: number;
 }
 
-/** The text cut at the `^id` markers: one segment per marker, from where the one before it ended. */
-function segments(text: string, ids: ReadonlySet<string>): Segment[] {
-  const found: Segment[] = [];
+/** The text without its signs, and one segment per marker, from where the one before it ended. */
+function segments(signed: string): { text: string; all: Segment[] } {
+  const parts = signed.split(SIGN);
+  const all: Segment[] = [];
+  let at = parts[0].length;
   let start = 0;
-  for (const match of text.matchAll(/(?<=^|[ \t])\^([A-Za-z0-9-]+)$/gm)) {
-    if (!ids.has(match[1])) continue;
-    const end = match.index + match[0].length;
-    found.push({ id: match[1], start, end });
-    start = skipNewlines(text, end);
+  for (const part of parts.slice(1)) {
+    const [marker, id] = /^\^([A-Za-z0-9-]*)/.exec(part)!;
+    all.push({ id, start, end: at + marker.length });
+    start = at + skipNewlines(part, marker.length);
+    at += part.length;
   }
-  return found;
+  return { text: parts.join(''), all };
 }
 
 function skipNewlines(text: string, at: number): number {
@@ -159,22 +183,25 @@ function skipNewlines(text: string, at: number): number {
   return at;
 }
 
-/** The block ids at and under `node`; with `block`, only those of the first node that has it. */
-function blockIds(node: JSONNode | null, block?: string, inside = !block, ids = new Set<string>()): Set<string> {
+const blockIdOf = (node: JSONNode | undefined) => (typeof node?.attrs?.blockId === 'string' ? markdownBlockId(node.attrs.blockId) : '');
+
+/** The block ids of the first node that has `block`, and under it. An item's first paragraph is the item. */
+function blockIds(node: JSONNode | null, block: string, inside = false, ids = new Set<string>()): Set<string> {
   if (!node) return ids;
-  const id = typeof node.attrs?.blockId === 'string' ? markdownBlockId(node.attrs.blockId) : '';
-  const here = inside || (ids.size === 0 && id === block);
+  const id = blockIdOf(node);
+  const item = node.type === 'listItem' || node.type === 'taskItem';
+  const here = inside || (ids.size === 0 && (id === block || (item && blockIdOf(childrenOf(node)[0]) === block)));
   if (here && id) ids.add(id);
-  for (const child of Array.isArray(node.content) ? node.content : []) blockIds(child, block, here, ids);
+  for (const child of childrenOf(node)) blockIds(child, block, here, ids);
   return ids;
 }
 
 /** At most LIMITS.text characters from where the request starts, cut after a block where one fits. */
-function page(text: string, content: string, asked: GetEntityRequest, changed: number): Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> {
-  const root = parseContent(content);
-  const all = segments(text, blockIds(root));
+function page({ signed, root }: { signed: string; root: JSONNode | null }, asked: GetEntityRequest, changed: number): Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> {
+  const { text, all } = segments(signed);
   // A block id can be there twice: only its first place is named.
-  const anchors = all.filter((segment, i) => all.findIndex((other) => other.id === segment.id) === i);
+  const named = new Set<string>();
+  const anchors = all.filter(({ id }) => !named.has(id) && named.add(id));
   let from = 0;
   let noBlock = false;
   if (asked.block) {
@@ -194,7 +221,8 @@ function page(text: string, content: string, asked: GetEntityRequest, changed: n
   }
   const answer: Pick<EntityAnswer, 'text' | 'next' | 'noBlock'> = { text: text.slice(from, cut) };
   if (noBlock) answer.noBlock = true;
-  const rest = skipNewlines(text, cut);
+  // Only the line breaks between two blocks are left out; a cut inside one keeps every character.
+  const rest = all.some(({ end }) => end === cut) ? skipNewlines(text, cut) : cut;
   if (rest < text.length) {
     const anchor = anchors.findLast(({ start }) => start <= rest);
     answer.next = { id: asked.id, changed, ...(anchor ? { block: anchor.id, offset: rest - anchor.start } : { offset: rest }) };
