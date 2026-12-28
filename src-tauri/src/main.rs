@@ -169,7 +169,7 @@ fn main() {
                 eprintln!("[AxiomForge] {error}");
             }
             app.manage(AppStore(Mutex::new(store)));
-            app.manage(files::AgentAccess(data_dir.join("agent-access.json")));
+            app.manage(files::AgentAccess(data_dir.join(axiomforge_store::ACCESS_FILE).into()));
 
             let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
             let popup_dev_url = dev_url.clone();

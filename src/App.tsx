@@ -101,10 +101,7 @@ export default function App() {
     async (isLatest: () => boolean) => {
       const { search: options, kindFilter: kind } = filters.current;
       // A linked vault has more plain links than notes: only Relations lists them.
-      const [found, live] = await Promise.all([
-        agentCodeOf(options) ? Promise.resolve(null) : listSearch.run(options, kind === 'all' ? { skipBareLinks: true } : { kind }),
-        graphStore.listFolders(),
-      ]);
+      const [found, live] = await Promise.all([listSearch.run(options, kind === 'all' ? { skipBareLinks: true } : { kind }), graphStore.listFolders()]);
       if (isLatest()) setFolders(live);
       if (found && isLatest()) {
         setEntities(found.entities);
@@ -207,7 +204,6 @@ export default function App() {
   useEffect(() => {
     if (!ready) return;
     listSearch.cancel(); // a pattern still running is for another search
-    if (agentCodeOf(search)) return;
     refresh().catch(reportError);
   }, [ready, search, kindFilter, listSearch, refresh, reportError]);
 
@@ -276,7 +272,8 @@ export default function App() {
   // An agent citation pasted into the search box opens the note or relation at that block instead of searching.
   const { text: searchText, pattern: searchPattern } = search;
   useEffect(() => {
-    if (!ready) return;
+    // Not under the Trash view, and again when it is left: the note may have been restored there.
+    if (!ready || showTrash) return;
     const code = agentCodeOf({ text: searchText, pattern: searchPattern });
     if (!code) return;
     let active = true;
@@ -298,7 +295,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [ready, searchText, searchPattern, openInEditor, reportError]);
+  }, [ready, showTrash, searchText, searchPattern, openInEditor, reportError]);
 
   const codeProblem = agentCodeOf(search) && codeError?.text === search.text ? codeError.message : null;
 

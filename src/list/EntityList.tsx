@@ -80,7 +80,6 @@ export function EntityList(props: EntityListProps) {
   const { entities, selectedId, search, kindFilter, sort } = props;
   const [agentAnchor, setAgentAnchor] = useState<MenuAnchor | null>(null);
   const agentBtn = useRef<HTMLButtonElement>(null);
-  const skipAgent = useRef(false);
   const closeAgents = useCallback(() => setAgentAnchor(null), []);
   const cancelAgents = useCallback(() => { setAgentAnchor(null); agentBtn.current?.focus({ preventScroll: true }); }, []);
   const nearAgents = useCallback(() => agentBtn.current, []);
@@ -197,20 +196,18 @@ export function EntityList(props: EntityListProps) {
             </button>
             {hasAgentAccess() && (
               <button
-                ref={agentBtn} className="footer-button" aria-expanded={agentAnchor !== null}
+                ref={agentBtn} className="footer-button" aria-haspopup="dialog" aria-expanded={agentAnchor !== null}
                 title="Let AI agents on this computer read your notes"
-                onMouseDown={() => { if (agentAnchor) skipAgent.current = true; }}
                 onClick={() => {
-                  if (skipAgent.current) { skipAgent.current = false; return; }
-                  const r = agentBtn.current?.getBoundingClientRect();
-                  if (r) setAgentAnchor({ left: r.left, top: r.top, bottom: r.bottom });
+                  const r = agentBtn.current!.getBoundingClientRect();
+                  setAgentAnchor(agentAnchor ? null : { left: r.left, top: r.top, bottom: r.bottom });
                 }}
               >
                 AI agents…
               </button>
             )}
           </div>
-          {agentAnchor && <AgentAccessPanel anchor={agentAnchor} near={nearAgents} onClose={closeAgents} onCancel={cancelAgents} />}
+          {agentAnchor && <AgentAccessPanel anchor={agentAnchor} near={nearAgents} onClose={closeAgents} onCancel={cancelAgents} onError={props.onError} />}
         </>
       )}
     </aside>

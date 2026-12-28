@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { getEntity, type EntityAnswer } from '../src/agent/getEntity';
 import { blockNode as block, docOf } from '../src/core/tiptap';
 import type { ReadingStore } from '../src/store/visibleStore';
-import { blockRevealSelection, findBlockPos } from '../src/editor/blockReveal';
+import { findBlockPos } from '../src/editor/blockReveal';
 import { createEditorExtensions } from '../src/editor/extensions';
 import { AgentAccessContent } from '../src/list/AgentAccessPanel';
 import { agentCodeOf, parseAgentCode } from '../src/search/agentCode';
@@ -17,34 +17,40 @@ import { newStore } from './helpers';
 const opts = (change: Partial<SearchOptions>): SearchOptions => ({ ...NO_SEARCH, ...change });
 
 describe('agent citation codes in the search box', () => {
+  const NOTE = '01K5Z0AGENTN0TE00000000000';
+
   test('parses bare and wrapped codes, and leaves ordinary searches alone', () => {
     for (const raw of [
-      'axiomforge:01JNOTE#01JBLK',
-      '  (axiomforge:01JNOTE#01JBLK).  ',
-      '[axiomforge:01JNOTE#01JBLK]',
-      '"axiomforge:01JNOTE#01JBLK."',
-      '“axiomforge:01JNOTE#01JBLK”',
-      '`axiomforge:01JNOTE#01JBLK`,',
-      '【axiomforge:01JNOTE#01JBLK】。',
+      `axiomforge:${NOTE}#01JBLK`,
+      `  (axiomforge:${NOTE}#01JBLK).  `,
+      `[axiomforge:${NOTE}#01JBLK]`,
+      `"axiomforge:${NOTE}#01JBLK."`,
+      `“axiomforge:${NOTE}#01JBLK”`,
+      `\`axiomforge:${NOTE}#01JBLK\`,`,
+      `【axiomforge:${NOTE}#01JBLK】。`,
+      `axiomforge:${NOTE}#01JBLK，`,
+      `axiomforge:${NOTE}#01JBLK…`,
+      `axiomforge:${NOTE}#^01JBLK`,
     ]) {
-      expect(parseAgentCode(raw)).toEqual({ entityId: '01JNOTE', blockId: '01JBLK' });
+      expect(parseAgentCode(raw)).toEqual({ entityId: NOTE, blockId: '01JBLK' });
     }
-    expect(parseAgentCode('  <axiomforge:01JNOTE>. ')).toEqual({ entityId: '01JNOTE', blockId: null });
-    for (const plain of ['', 'hello', 'axiomforge:', 'axiomforge:#b1', 'axiomforge:n1#', 'axiomforge:n1#b1#b2', 'see axiomforge:n1', 'axiomforge:n1 more']) {
+    expect(parseAgentCode(`  <axiomforge:${NOTE}>. `)).toEqual({ entityId: NOTE, blockId: null });
+    const code = `axiomforge:${NOTE}`;
+    for (const plain of ['', 'hello', 'axiomforge:', 'axiomforge:#b1', 'axiomforge:open-link', 'axiomforge:n1#b1', `${code}0`, `${code.slice(0, -1)}`,
+      `${code}#b1#b2`, `${code}#b_1`, `see ${code}`, `${code} more`]) {
       expect(parseAgentCode(plain)).toBeNull();
     }
   });
 
   test('skipped by normal search options, kept as a search when pattern mode is on', () => {
-    const code = opts({ text: '(axiomforge:n1#b1).' });
-    expect(agentCodeOf(code)).toEqual({ entityId: 'n1', blockId: 'b1' });
+    const code = opts({ text: `(axiomforge:${NOTE}#b1).` });
+    expect(agentCodeOf(code)).toEqual({ entityId: NOTE, blockId: 'b1' });
     expect(isSearch(code)).toBe(false);
     expect(storeFilter(code)).toEqual({});
-    const pattern = opts({ text: 'axiomforge:n1#b1', pattern: true });
+    const pattern = opts({ text: `axiomforge:${NOTE}#b1`, pattern: true });
     expect(agentCodeOf(pattern)).toBeNull();
     expect(isSearch(pattern)).toBe(true);
   });
-
   test('every block id get_entity names leads to the right block in the editor', async () => {
     const store = await newStore();
     const p = (id: string, text?: string) => block('paragraph', id, text ? [text] : []);
@@ -80,9 +86,6 @@ describe('agent citation codes in the search box', () => {
       const pos = findBlockPos(doc, parsed!.blockId!);
       expect(pos).not.toBeNull();
       expect(doc.nodeAt(pos!)!.type.name).toBe(expectedTypes[blockId]);
-      const sel = blockRevealSelection(doc, pos!);
-      expect(sel.from).toBeGreaterThanOrEqual(pos!);
-      expect(sel.to).toBeLessThanOrEqual(pos! + doc.nodeAt(pos!)!.nodeSize);
     }
   });
 });

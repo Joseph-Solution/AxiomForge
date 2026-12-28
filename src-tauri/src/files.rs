@@ -4,11 +4,12 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axiomforge_store::access_on;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{State, WebviewWindow};
@@ -44,33 +45,28 @@ fn ask_where(window: &WebviewWindow, name: &str) -> Result<Option<PathBuf>, Stri
     picked.map(|path| path.into_path().map_err(|error| error.to_string())).transpose()
 }
 
-/// Path of `agent-access.json` beside the database (docs/architecture/agent-access.md#the-switch).
-pub struct AgentAccess(pub PathBuf);
+/// Path of `agent-access.json` beside the database (docs/architecture/agent-access.md#the-switch). Locked
+/// while the file is read or written, so that the two commands take turns.
+pub struct AgentAccess(pub Mutex<PathBuf>);
 
-/// Whether `agent-access.json` allows reading: valid JSON with `"on": true`. Anything else is off.
-pub fn agent_access_on(path: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(path) else { return false };
-    let mut text = Vec::new();
-    if file.take(65_536).read_to_end(&mut text).is_err() {
-        return false;
+impl AgentAccess {
+    fn path(&self) -> MutexGuard<'_, PathBuf> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-    serde_json::from_slice::<serde_json::Value>(&text)
-        .ok()
-        .is_some_and(|v| v.get("on").and_then(serde_json::Value::as_bool) == Some(true))
 }
 
 #[tauri::command(async)]
 pub fn read_agent_access(state: State<'_, AgentAccess>) -> bool {
-    agent_access_on(&state.0)
+    access_on(&state.path())
 }
 
 #[tauri::command(async)]
 pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<bool, String> {
     let bytes: &[u8] = if on { b"{\"on\":true}\n" } else { b"{\"on\":false}\n" };
-    write_whole(&state.0, bytes).map_err(|error| format!("Could not save this setting: {error}"))?;
+    let path = state.path();
+    write_whole(&path, bytes).map_err(|error| format!("Could not save this setting, so nothing changed: {error}"))?;
     Ok(on)
 }
-
 /// Write to a temporary name beside `path`, flush it to the disk, then rename it: a full disk or a crash
 /// leaves whatever was at `path` as it was.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -332,22 +328,6 @@ mod tests {
         }
         picked.replace(HashMap::new()); // a new pick, cancelled
         assert_eq!(picked.file("a.md"), None);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn agent_access_reads_only_on_true_and_writes_whole() {
-        let dir = temp_dir("agent-access");
-        let path = dir.join("agent-access.json");
-        assert!(!agent_access_on(&path));
-        write_whole(&path, b"{\"on\":true}\n").unwrap();
-        assert!(agent_access_on(&path));
-        write_whole(&path, b"{\"on\":false}\n").unwrap();
-        assert!(!agent_access_on(&path));
-        for bad in ["not json", "{}", r#"{"on":1}"#, "true"] {
-            std::fs::write(&path, bad).unwrap();
-            assert!(!agent_access_on(&path), "{bad}");
-        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

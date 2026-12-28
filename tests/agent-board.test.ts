@@ -242,7 +242,9 @@ describe('read_whiteboard', () => {
     const body = 'x'.repeat(200 * 1024);
     runSql(dbPath, 'UPDATE entities SET content = ?, plain_text = ?', docOf(p('name', 'Long note'), p('body', body)), `Long note\n${body}`);
 
+    const started = performance.now();
     const result = await reader.call('read_whiteboard', { board: 'long' });
+    console.log(`one page of names, long bodies: ${Math.round(performance.now() - started)} ms`);
     expect(result.isError, result.text.slice(0, 500)).toBe(false);
     const answer = JSON.parse(result.text) as WhiteboardAnswer;
     expect(answer.moreCards).toEqual({ count: 300, next: { board: 'long', cardsFrom: 200 } });

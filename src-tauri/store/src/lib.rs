@@ -10,6 +10,7 @@
 //! another commit landed since, so the TypeScript side recomputes it from fresh reads.
 //! See docs/architecture/store-api.md (Storage backends).
 
+mod access;
 mod ffi;
 mod read;
 mod schema;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub use access::{ACCESS_FILE, access_on};
 pub use read::{ReadError, ReadRequest, ReadStore};
 pub use schema::SCHEMA_VERSION;
 

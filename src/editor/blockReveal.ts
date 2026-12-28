@@ -5,7 +5,7 @@
 
 import { Extension, type Editor } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { markdownBlockId } from '../markdown/body';
 import { BLOCK_ID_ATTR } from './blockIdExt';
@@ -33,13 +33,6 @@ export function findBlockPos(doc: PMNode, blockId: string): number | null {
     return !node.isTextblock;
   });
   return found ?? byMarkdown;
-}
-
-/** Selection that places the cursor at the block at `pos` (leaf blocks select the node itself). */
-export function blockRevealSelection(doc: PMNode, pos: number): Selection {
-  const node = doc.nodeAt(pos);
-  if (node?.isLeaf) return NodeSelection.isSelectable(node) ? NodeSelection.create(doc, pos) : Selection.near(doc.resolve(pos));
-  return TextSelection.near(doc.resolve(pos + 1));
 }
 
 export const BlockReveal = Extension.create({
@@ -82,7 +75,7 @@ export function revealBlock(editor: Editor, blockId: string): boolean {
   const pos = findBlockPos(state.doc, blockId);
   if (pos === null) return false;
   const tr = state.tr
-    .setSelection(blockRevealSelection(state.doc, pos))
+    .setSelection(TextSelection.near(state.doc.resolve(pos + 1)))
     .setMeta(blockRevealKey, blockId)
     .setMeta('addToHistory', false);
   view.dispatch(tr);
