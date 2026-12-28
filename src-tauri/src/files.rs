@@ -67,6 +67,7 @@ pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<bool,
     write_whole(&path, bytes).map_err(|error| format!("Could not save this setting, so nothing changed: {error}"))?;
     Ok(on)
 }
+
 /// Write to a temporary name beside `path`, flush it to the disk, then rename it: a full disk or a crash
 /// leaves whatever was at `path` as it was.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

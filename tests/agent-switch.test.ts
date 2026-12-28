@@ -51,6 +51,7 @@ describe('agent citation codes in the search box', () => {
     expect(agentCodeOf(pattern)).toBeNull();
     expect(isSearch(pattern)).toBe(true);
   });
+
   test('every block id get_entity names leads to the right block in the editor', async () => {
     const store = await newStore();
     const p = (id: string, text?: string) => block('paragraph', id, text ? [text] : []);

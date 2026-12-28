@@ -349,10 +349,15 @@ function requireCurrentBuild(): void {
     statSync(join(ROOT, 'src-tauri/tauri.conf.json')).mtimeMs,
   );
   if (sources > built) throw new Error('The release build is older than the source. Run: bun tauri build --no-bundle');
-  // The agents' reader is built apart, from the app's TypeScript and the store (F106 runs it).
-  const reader = Math.max(newest(join(ROOT, 'src')), newest(join(ROOT, 'src-tauri/reader/src')), newest(join(ROOT, 'src-tauri/store/src')));
+  // The agents' reader is built apart (F106 runs it), from the bundle and its own and the store's Rust. Not from src/:
+  // a change there that leaves the bundle as it was builds nothing.
+  const reader = Math.max(
+    statSync(join(ROOT, 'dist-agent/reader.js')).mtimeMs,
+    newest(join(ROOT, 'src-tauri/reader/src')),
+    newest(join(ROOT, 'src-tauri/store/src')),
+  );
   if (existsSync(READER_EXE) && reader > statSync(READER_EXE).mtimeMs) {
-    throw new Error('The release reader is older than the source. Run: bun scripts/build-reader.ts, then in src-tauri: cargo build --release -p axiomforge-reader');
+    throw new Error('The release reader is older than the source. Run in src-tauri: cargo build --release -p axiomforge-reader');
   }
 }
 
