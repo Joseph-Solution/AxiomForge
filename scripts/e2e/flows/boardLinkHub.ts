@@ -83,6 +83,8 @@ const middle = async (page: Page, selector: string) => centre(await rectOf(page,
 async function join(page: Page, from: string, to: Point, hub: string): Promise<void> {
   await pull(page, name(from), to);
   await eventually(() => marked(page), (now) => now === id(hub), (now) => `at ${JSON.stringify(to)} the marked card is ${now}, not the hub ${hub}`);
+  const under = await page.evaluate<string | null>(`document.elementFromPoint(${to.x}, ${to.y})?.closest('[data-board-id]')?.dataset.boardId ?? null`);
+  expect(under === id(hub), `the release for ${hub} would land on ${under}`);
   await up(page, to);
 }
 const onHub = (page: Page) => middle(page, node(HUB));
@@ -159,6 +161,7 @@ async function held({ page, platform }: Target): Promise<void> {
   await toast(page, WRITE_FAILED, 'no message for a failed write', '.toast-error span');
   await settled(page);
   expect((await slots(page, 'hub')).join() === BASE.join(), 'a failed write left a member');
+  await page.click('.toast-error button', 'Dismiss'); // the long message can cover a hub on a small window
 }
 
 /** An automatic hub stays automatic and moves; what lies on a hub counts as the hub. */
