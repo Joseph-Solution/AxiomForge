@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axiomforge_store::access_on;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{State, WebviewWindow};
@@ -42,6 +43,29 @@ fn ask_where(window: &WebviewWindow, name: &str) -> Result<Option<PathBuf>, Stri
     let dialog = window.dialog().file().set_parent(window).set_file_name(name);
     let picked = dialog.add_filter(extension.to_uppercase(), &[extension]).blocking_save_file();
     picked.map(|path| path.into_path().map_err(|error| error.to_string())).transpose()
+}
+
+/// Path of `agent-access.json` beside the database (docs/architecture/agent-access.md#the-switch). Locked
+/// while the file is read or written, so that the two commands take turns.
+pub struct AgentAccess(pub Mutex<PathBuf>);
+
+impl AgentAccess {
+    fn path(&self) -> MutexGuard<'_, PathBuf> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[tauri::command(async)]
+pub fn read_agent_access(state: State<'_, AgentAccess>) -> bool {
+    access_on(&state.path())
+}
+
+#[tauri::command(async)]
+pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<bool, String> {
+    let bytes: &[u8] = if on { b"{\"on\":true}\n" } else { b"{\"on\":false}\n" };
+    let path = state.path();
+    write_whole(&path, bytes).map_err(|error| format!("Could not save this setting, so nothing changed: {error}"))?;
+    Ok(on)
 }
 
 /// Write to a temporary name beside `path`, flush it to the disk, then rename it: a full disk or a crash

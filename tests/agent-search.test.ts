@@ -13,7 +13,7 @@ import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
 import { visibleStore } from '../src/store/visibleStore';
 import { ALL_QUESTIONS, seedCorpus } from './fixtures/agentSearchCorpus';
-import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
+import { allowAgents, openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const dir = tempDatabaseDir();
 const path = join(dir, 'axiomforge.sqlite');
@@ -165,6 +165,7 @@ beforeAll(async () => {
 
   await app.deleteEntities(['trash-secret', 'veil-end', 'ghost-target']);
 
+  allowAgents(dir);
   client = new Client({ name: 'search-test', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await client.connect(new StdioClientTransport({ command: readerProgram, args: [dir] }));
 });

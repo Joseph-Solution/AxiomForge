@@ -7,6 +7,7 @@ import { Extension, type Editor } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { markdownBlockId } from '../markdown/body';
 import { BLOCK_ID_ATTR } from './blockIdExt';
 
 export const REVEALED_CLASS = 'block-revealed';
@@ -15,18 +16,23 @@ export const REVEAL_MS = 1800;
 
 export const blockRevealKey = new PluginKey<string | null>('axiomforgeBlockReveal');
 
-/** Position of the block with `blockId` (first in document order, as the editor resolves duplicates), or null. */
+/** Position of the block with `blockId` (exact match first, else by Markdown block id), or null. */
 export function findBlockPos(doc: PMNode, blockId: string): number | null {
   let found: number | null = null;
+  let byMarkdown: number | null = null;
   doc.descendants((node, pos) => {
     if (found !== null) return false;
-    if (node.attrs[BLOCK_ID_ATTR] === blockId) {
-      found = pos;
-      return false;
+    const id = node.attrs[BLOCK_ID_ATTR];
+    if (typeof id === 'string' && id) {
+      if (id === blockId) {
+        found = pos;
+        return false;
+      }
+      if (byMarkdown === null && markdownBlockId(id) === blockId) byMarkdown = pos;
     }
     return !node.isTextblock;
   });
-  return found;
+  return found ?? byMarkdown;
 }
 
 export const BlockReveal = Extension.create({

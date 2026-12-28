@@ -13,7 +13,7 @@ import { loadBoardData } from '../src/canvas/boardData';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
 import { visibleStore } from '../src/store/visibleStore';
-import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
+import { allowAgents, openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const META = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
 const p = (id: string, ...content: Array<string | JSONNode>) => block('paragraph', id, content);
@@ -78,6 +78,7 @@ beforeEach(() => {
   dbPath = join(folder, 'axiomforge.sqlite');
   transport = openRustDatabase(dbPath);
   app = new TauriSqliteStore(transport, { staging: null });
+  allowAgents(folder);
   reader = startReader(folder);
 });
 afterEach(async () => {
@@ -241,7 +242,9 @@ describe('read_whiteboard', () => {
     const body = 'x'.repeat(200 * 1024);
     runSql(dbPath, 'UPDATE entities SET content = ?, plain_text = ?', docOf(p('name', 'Long note'), p('body', body)), `Long note\n${body}`);
 
+    const started = performance.now();
     const result = await reader.call('read_whiteboard', { board: 'long' });
+    console.log(`one page of names, long bodies: ${Math.round(performance.now() - started)} ms`);
     expect(result.isError, result.text.slice(0, 500)).toBe(false);
     const answer = JSON.parse(result.text) as WhiteboardAnswer;
     expect(answer.moreCards).toEqual({ count: 300, next: { board: 'long', cardsFrom: 200 } });

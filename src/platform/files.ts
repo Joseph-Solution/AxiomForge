@@ -68,6 +68,14 @@ export async function openFolder(): Promise<{ name: string; files: FolderFile[] 
   };
 }
 
+export const hasAgentAccess = (): boolean => isTauri();
+
+/** Reads `agent-access.json` beside the database; always false in a browser (docs/architecture/agent-access.md#the-switch). */
+export const readAgentAccess = (): Promise<boolean> => (isTauri() ? invoke<boolean>('read_agent_access') : Promise.resolve(false));
+
+/** Writes `agent-access.json` beside the database; throws on failure without changing the file. */
+export const setAgentAccess = (on: boolean): Promise<boolean> => invoke<boolean>('set_agent_access', { on });
+
 /** Bytes as text, or null if they are neither UTF-8 nor marked as UTF-16: guessing would garble them. */
 export function decodeText(bytes: Uint8Array): string | null {
   const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';

@@ -286,6 +286,7 @@ export const EXPECTED_PROBLEMS = [
   /console.error: Could not save .*backup\.json/, // D08
   new RegExp(WRITE_FAILED), // F55
   new RegExp(RENDER_FAILED), // F75
+  /console.error: Could not save this setting/, // F106
   /axiomforge-e2e:|win\.ini|Not allowed to load local resource|about:blank/,
   /IPC custom protocol failed|Couldn't find callback id/, // a reload cut off a Tauri IPC call (F21)
 ];

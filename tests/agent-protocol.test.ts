@@ -4,13 +4,13 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import type { EntityAnswer, GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
-import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
+import { allowAgents, openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const CURRENT = { pin: '2026-07-28' };
 
@@ -94,6 +94,7 @@ async function note(id: string, title: string, ...blocks: JSONNode[]) {
 
 beforeAll(async () => {
   await app.init();
+  allowAgents(dir);
   await note('beta', 'Beta', p('b1', 'Second'));
 });
 
@@ -114,6 +115,15 @@ describe('the reader program as a server', () => {
     expect([found.isError, JSON.parse(found.text).lastEdit]).toEqual([false, expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)]);
     expect((await call({ id: 'never' })).isError).toBe(true);
     expect(await call({ id: 'beta', offset: -1 })).toMatchObject({ isError: true, text: expect.stringContaining('`offset`') });
+    // Switched off: handshake and tool list still work; tool calls are refused until switched back on.
+    writeFileSync(join(dir, 'agent-access.json'), '{"on":false}\n');
+    expect((await client.listTools()).tools).toHaveLength(3);
+    expect(await call({ id: 'beta' })).toEqual({
+      isError: true,
+      text: 'Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.',
+    });
+    allowAgents(dir);
+    expect((await call({ id: 'beta' })).isError).toBe(false);
     await client.close();
   });
 

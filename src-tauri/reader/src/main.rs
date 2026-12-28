@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use axiomforge_store::ReadStore;
+use axiomforge_store::{ACCESS_FILE, ReadStore, access_on};
 use rquickjs::{Context, Function, Promise, Runtime};
 use serde_json::Value;
 
@@ -30,6 +30,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(2);
 const MAX_LINE: usize = 64 << 10;
 /// What an answer's text may take of a line of 100 KB, as it is written there; the rest is the envelope.
 const MAX_ANSWER: usize = 98_000;
+const SWITCHED_OFF: &str = "Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.";
 const FAILED: &str = "The reader could not answer this request.";
 const TOO_SLOW: &str = "This is too large to be read in time: the reader stops a call after two seconds.";
 
@@ -87,6 +88,24 @@ impl Reader {
 
     /// One tool call: the answer as JSON, or a sentence saying why there is none.
     fn call(&mut self, tool: &str, request: &str) -> Result<String, String> {
+        self.call_with(tool, request, || {})
+    }
+
+    fn call_with(&mut self, tool: &str, request: &str, before_send: impl FnOnce()) -> Result<String, String> {
+        let access = self.database.with_file_name(ACCESS_FILE);
+        if !access_on(&access) {
+            return Err(SWITCHED_OFF.into());
+        }
+        let answer = self.read(tool, request);
+        before_send();
+        // Whatever the call returned, an error too: switched off means that it isn't sent.
+        if !access_on(&access) {
+            return Err(SWITCHED_OFF.into());
+        }
+        answer
+    }
+
+    fn read(&mut self, tool: &str, request: &str) -> Result<String, String> {
         let deadline = Instant::now() + self.time;
         let mut store = ReadStore::open(&self.database).map_err(|refused| refused.to_string())?;
         store.stop_at(deadline);
@@ -162,10 +181,43 @@ mod tests {
 
     fn database(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("axiomforge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("axiomforge.sqlite");
         drop(axiomforge_store::Store::open(path.to_str().unwrap()).unwrap());
+        std::fs::write(dir.join(ACCESS_FILE), r#"{"on":true}"#).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn the_switch_is_checked_before_and_after_every_call() {
+        let (dir, path) = database("switch");
+        let access = dir.join(ACCESS_FILE);
+        let mut reader = Reader::new(dir.join("none.sqlite"), BUNDLE, TIME_LIMIT);
+        // Missing, unreadable (a folder), wrong type or false: refused before even opening the database.
+        std::fs::remove_file(&access).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        std::fs::create_dir(&access).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        std::fs::remove_dir(&access).unwrap();
+        std::fs::write(&access, r#"{"on":false}"#).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        // On, then switched off while a call is running: nothing that was read goes out.
+        reader.database = path;
+        std::fs::write(&access, r#"{"on":true}"#).unwrap();
+        assert!(reader.call("get_entity", r#"{"id":"x"}"#).is_ok());
+        let stopped = reader.call_with("get_entity", r#"{"id":"x"}"#, || {
+            std::fs::write(&access, r#"{"on":false}"#).unwrap();
+        });
+        assert_eq!(stopped, Err(SWITCHED_OFF.into()));
+        // A call that fails looks twice too.
+        reader.database = dir.join("none.sqlite");
+        std::fs::write(&access, r#"{"on":true}"#).unwrap();
+        let failed = reader.call_with("get_entity", r#"{"id":"x"}"#, || {
+            std::fs::write(&access, r#"{"on":false}"#).unwrap();
+        });
+        assert_eq!(failed, Err(SWITCHED_OFF.into()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

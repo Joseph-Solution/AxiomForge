@@ -1,8 +1,12 @@
 // Left pane: search, kind filter, create buttons, and the entity list with its folders, or the Trash.
 
+import { useCallback, useRef, useState } from 'react';
 import type { EntityKind, EntitySummary } from '../core/types';
 import type { MoveBlockRequest } from '../editor/blockMove';
+import { hasAgentAccess } from '../platform/files';
 import { isSearch, type SearchOptions } from '../search/searchOptions';
+import type { MenuAnchor } from '../ui/menu';
+import { AgentAccessPanel } from './AgentAccessPanel';
 import { EntityRows, type FolderActions, type MoveTarget } from './EntityRows';
 import { FolderPicker } from './FolderPicker';
 import { SORT_LABELS, directionLabel, sortBy, type FolderView, type ListSort, type SortBy } from './listRows';
@@ -74,6 +78,11 @@ interface EntityListProps {
 
 export function EntityList(props: EntityListProps) {
   const { entities, selectedId, search, kindFilter, sort } = props;
+  const [agentAnchor, setAgentAnchor] = useState<MenuAnchor | null>(null);
+  const agentBtn = useRef<HTMLButtonElement>(null);
+  const closeAgents = useCallback(() => setAgentAnchor(null), []);
+  const cancelAgents = useCallback(() => { setAgentAnchor(null); agentBtn.current?.focus({ preventScroll: true }); }, []);
+  const nearAgents = useCallback(() => agentBtn.current, []);
   return (
     <aside className="pane list-pane" aria-label="Entities">
       <div className="list-header">
@@ -185,7 +194,20 @@ export function EntityList(props: EntityListProps) {
             >
               {props.backupState === 'saving' ? 'Backing up…' : 'Back up…'}
             </button>
+            {hasAgentAccess() && (
+              <button
+                ref={agentBtn} className="footer-button" aria-haspopup="dialog" aria-expanded={agentAnchor !== null}
+                title="Let AI agents on this computer read your notes"
+                onClick={() => {
+                  const r = agentBtn.current!.getBoundingClientRect();
+                  setAgentAnchor(agentAnchor ? null : { left: r.left, top: r.top, bottom: r.bottom });
+                }}
+              >
+                AI agents…
+              </button>
+            )}
           </div>
+          {agentAnchor && <AgentAccessPanel anchor={agentAnchor} near={nearAgents} onClose={closeAgents} onCancel={cancelAgents} onError={props.onError} />}
         </>
       )}
     </aside>

@@ -169,6 +169,7 @@ fn main() {
                 eprintln!("[AxiomForge] {error}");
             }
             app.manage(AppStore(Mutex::new(store)));
+            app.manage(files::AgentAccess(data_dir.join(axiomforge_store::ACCESS_FILE).into()));
 
             let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
             let popup_dev_url = dev_url.clone();
@@ -224,7 +225,14 @@ fn main() {
             let _ = window.show();
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![store_call, files::save_file, files::open_folder, files::read_folder_file])
+        .invoke_handler(tauri::generate_handler![
+            store_call,
+            files::save_file,
+            files::open_folder,
+            files::read_folder_file,
+            files::read_agent_access,
+            files::set_agent_access,
+        ])
         .build(context)
         .expect("error while building AxiomForge")
         .run(|app, event| {

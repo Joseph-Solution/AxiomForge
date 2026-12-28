@@ -10,6 +10,7 @@ import { flushPendingSaves } from './editor/saveScheduler';
 import { InspectorPanel } from './inspector/InspectorPanel';
 import { EntityList, type KindFilter } from './list/EntityList';
 import { DEFAULT_SORT, LIST_SORT_KEY, parseSort } from './list/listRows';
+import { agentCodeOf, MISSING_CODE_MESSAGE } from './search/agentCode';
 import { ListSearch } from './search/listSearch';
 import { NO_SEARCH, type SearchOptions } from './search/searchOptions';
 import { graphStore } from './store';
@@ -49,6 +50,7 @@ export default function App() {
   const [entities, setEntities] = useState<EntitySummary[]>([]);
   const [search, setSearch] = useState<SearchOptions>(NO_SEARCH);
   const [searchProblem, setSearchProblem] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<{ text: string; message: string } | null>(null);
   const [listSearch] = useState(() => new ListSearch(graphStore));
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [showTrash, setShowTrash] = useState(false);
@@ -259,12 +261,43 @@ export default function App() {
   const openInEditor = useCallback(
     async (id: string, blockId?: string | null) => {
       // Off once something newer is asked for, a selection too, or this note is typed in in the Inspector.
-      if (!(await select(id, intent.ask(id)))) return;
+      if (!(await select(id, intent.ask(id)))) return false;
       setCenterView('editor');
       if (blockId) setReveal({ entityId: id, blockId, nonce: ++revealCount.current });
+      return true;
     },
     [intent, select, setCenterView],
   );
+
+  // An agent citation pasted into the search box opens the note or relation at that block instead of searching.
+  const { text: searchText, pattern: searchPattern } = search;
+  useEffect(() => {
+    // Not under the Trash view, and again when it is left: the note may have been restored there.
+    if (!ready || showTrash) return;
+    const code = agentCodeOf({ text: searchText, pattern: searchPattern });
+    if (!code) return;
+    let active = true;
+    void (async () => {
+      try {
+        const entity = await graphStore.getEntity(code.entityId);
+        if (!active) return;
+        if (!entity || entity.deletedAt != null) {
+          setCodeError({ text: searchText, message: MISSING_CODE_MESSAGE });
+          return;
+        }
+        if (await openInEditor(entity.id, code.blockId)) {
+          setSearch((current) => (current.text === searchText ? { ...current, text: '' } : current));
+        }
+      } catch (e) {
+        if (active) reportError(e);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ready, showTrash, searchText, searchPattern, openInEditor, reportError]);
+
+  const codeProblem = agentCodeOf(search) && codeError?.text === search.text ? codeError.message : null;
 
   /** Select it and show it on the whiteboard, which adds it if it isn't there (Whiteboard.tsx). */
   const showOnBoard = useCallback(
@@ -309,7 +342,7 @@ export default function App() {
         selectedId={selectedId}
         newId={justCreatedId}
         search={search}
-        searchProblem={searchProblem}
+        searchProblem={codeProblem ?? searchProblem}
         kindFilter={kindFilter}
         onSearchChange={setSearch}
         onKindFilterChange={setKindFilter}
