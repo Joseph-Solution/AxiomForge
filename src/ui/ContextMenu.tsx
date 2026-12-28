@@ -32,12 +32,20 @@ export function MenuFrame({ label, anchor, near, toggledThere = false, searching
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
-    const { left, top } = placeMenu(anchor, menu.offsetHeight, { width: window.innerWidth, height: window.innerHeight }, width);
+    const position = () => {
+      const { left, top } = placeMenu(anchor, menu.offsetHeight, { width: window.innerWidth, height: window.innerHeight }, width);
+      Object.assign(menu.style, { left: `${left}px`, top: `${top}px`, visibility: 'visible' });
+    };
     // Shown now, before the paint: a hidden button can't take the focus, which then stayed in the
     // editor, so the menu's keys went to the text.
-    Object.assign(menu.style, { left: `${left}px`, top: `${top}px`, visibility: 'visible' });
+    position();
     (menu.querySelector<HTMLElement>(searching ? 'input' : 'button:not(:disabled)') ?? menu).focus();
-  }, [anchor, searching, width]);
+    if (role === 'dialog') {
+      const observer = new ResizeObserver(position);
+      observer.observe(menu);
+      return () => observer.disconnect();
+    }
+  }, [anchor, role, searching, width]);
 
   const inside = useCallback(
     (target: Node | null) => !!menuRef.current?.contains(target) || (toggledThere && !!near()?.contains(target)),

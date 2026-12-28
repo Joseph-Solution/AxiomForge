@@ -109,8 +109,6 @@ jobs:
       - run: bun install --frozen-lockfile
       # The release app the desktop flows drive (the runner refuses a build older than the source).
       - run: bun tauri build --no-bundle
-      - run: cargo build --release -p axiomforge-reader
-        working-directory: src-tauri
       # The desktop flows need the WebView2 runtime: say which one the runner has.
       - name: WebView2 runtime
         shell: pwsh

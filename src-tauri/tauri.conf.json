@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "bun run dev -- --port 5175 --strictPort",
     "devUrl": "http://localhost:5175",
-    "beforeBuildCommand": "bun run build",
+    "beforeBuildCommand": "bun run build && bun scripts/build-reader.ts --release",
     "frontendDist": "../dist"
   },
   "app": {

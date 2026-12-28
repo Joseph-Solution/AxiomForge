@@ -1,10 +1,10 @@
-// AI agent switch (desktop) and agent citation code in the search box (F106).
+// AI agent switch and citations (F106), and desktop reader setup and update (F107).
 
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CTRL } from '../cdp';
-import { READER_EXE } from '../targets';
-import { BOTH, closeTrash, EDITOR, eventually, expect, expectNotice, listHas, listLacks, openTrash, reload, selectNote, writeRows, type Flow } from './helpers';
+import { launchDesktop, READER_EXE } from '../targets';
+import { BOTH, closeTrash, DESKTOP, EDITOR, eventually, expect, expectNotice, listHas, listLacks, openTrash, reload, selectNote, writeRows, type Flow } from './helpers';
 
 const LONG = '01K5Z0E2EAGENTF0NG00000000';
 const OTHER = '01K5Z0E2EAGENT0THER0000000';
@@ -13,9 +13,8 @@ const MISSING = '01K5Z0E2EAGENTM1SS1NG00000';
 
 const SWITCHED_OFF = 'Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.';
 
-function startReader(dataDir: string) {
-  if (!existsSync(READER_EXE)) throw new Error(`No reader at ${READER_EXE}. In src-tauri, run: cargo build --release -p axiomforge-reader`);
-  const child = Bun.spawn([READER_EXE, dataDir], { stdin: 'pipe', stdout: 'pipe' });
+function startReader(exe: string, ...args: string[]) {
+  const child = Bun.spawn([exe, ...args], { stdin: 'pipe', stdout: 'pipe' });
   const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
   let rest = '', nextId = 1;
   const send = async (method: string, params: object) => {
@@ -126,7 +125,7 @@ export const agentSwitchFlows: Flow[] = [
         const openPanel = async () => { await page.click('.footer-button', 'AI agents…'); await page.waitFor(`!!document.querySelector('${sw}[aria-disabled="false"]')`, 'AI agents panel'); };
         const state = () => page.evaluate<string>(`document.querySelector('${sw}')?.getAttribute('aria-checked') ?? ''`);
         const expectSwitch = (want: string, when: string) => eventually(state, (s) => s === want, (s) => `${when}: ${s}, not ${want}`);
-        const mcp = startReader(dataDir!);
+        const mcp = startReader(READER_EXE, dataDir!);
         try {
           expect((await mcp.send('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } })).result != null, 'initialize failed while off');
           expect(((await mcp.send('tools/list', {})).result?.tools?.length ?? 0) >= 1, 'tools/list failed while off');
@@ -180,6 +179,98 @@ export const agentSwitchFlows: Flow[] = [
       } finally {
         await writeRows(page, rows, true);
         await reload(page);
+      }
+    },
+  },
+  {
+    id: 'F107',
+    name: 'desktop copies, connects and updates the note reader, and gives copyable setup while on',
+    platforms: DESKTOP,
+    ownLaunch: { prepare: (root) => join(root, 'notes ö中') },
+    async run(target) {
+      const { page } = target;
+      const dir = target.dataDir!;
+      const exe = join(dir, 'axiomforge-reader.exe');
+      const panel = '[role="dialog"][aria-label="AI agents"]';
+      const sw = `${panel} [role="switch"]`;
+      const open = async (p: typeof page) => {
+        await p.click('.footer-button', 'AI agents…');
+        await p.waitFor(`!!document.querySelector('${sw}[aria-disabled="false"]')`, 'AI agents panel ready');
+      };
+      const call = async (mcp: ReturnType<typeof startReader>) => (await mcp.send('tools/call', {
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
+        name: 'read_whiteboard', arguments: {},
+      })).result;
+      const answers = async (mcp: ReturnType<typeof startReader>) => {
+        const result = await call(mcp);
+        expect(result?.isError === false && result.content?.[0]?.text.includes('"boards"'), 'the copied reader did not read the database beside it');
+      };
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 1028, height: 749, deviceScaleFactor: 1, mobile: false });
+      await open(page);
+      expect(!existsSync(exe), 'reader already present before it was enabled');
+      mkdirSync(exe);
+      await page.click(sw);
+      await page.waitFor(`document.querySelector('${panel} [role="alert"]')?.textContent.includes('Could not copy the reader')`, 'copy failure is explained');
+      expect(!existsSync(join(dir, 'agent-access.json')), 'failed copy saved the switch');
+      rmSync(exe, { recursive: true });
+      await page.click(sw);
+      await page.waitFor(`!!document.querySelector('${sw}[aria-checked="true"]')`, 'reading switched on');
+      expect(existsSync(exe), 'switch did not install the reader');
+      const initial = startReader(exe);
+      try { await answers(initial); } finally { await initial.close(); }
+
+      const commands = [
+        `claude mcp add --scope user axiomforge -- "${exe}"`,
+        `codex mcp add axiomforge -- "${exe}"`,
+        JSON.stringify({ mcpServers: { axiomforge: { command: exe } } }),
+      ];
+      expect(await page.evaluate(`(() => {
+        const element = document.querySelector('${panel}');
+        const box = element.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth
+          && element.scrollHeight === element.clientHeight;
+      })()`), 'setup panel did not fit the 1028×749 window');
+      await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      await page.send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+      await page.evaluate(`(async () => { window.savedClipboard = await navigator.clipboard.read(); })()`);
+      try {
+        for (const [index, command] of commands.entries()) {
+          const entry = `.agent-setup-entry:nth-of-type(${index + 2})`;
+          expect(await page.text(`${entry} > code`) === command, `setup entry ${index + 1} has the wrong command`);
+          await page.press('Tab');
+          expect(await page.evaluate(`document.activeElement === document.querySelector('${entry} button')`), 'Tab skipped a Copy button');
+          await page.press('Enter');
+          await page.waitFor(`document.querySelector('${entry} button').textContent.trim() === 'Copied'`, 'the Copy button says Copied');
+          expect(await page.evaluate(`navigator.clipboard.readText().then((text) => text === ${JSON.stringify(command)})`), 'clipboard differs from setup command');
+        }
+      } finally {
+        await page.evaluate(`navigator.clipboard.write(window.savedClipboard)`);
+      }
+      await page.press('Escape');
+      await page.waitFor(`!document.querySelector('${panel}')`, 'Escape closed setup');
+      await target.stop();
+
+      const embedded = readFileSync(exe);
+      appendFileSync(exe, 'older reader'); // A different PE image that Windows can still launch.
+      const old = startReader(exe);
+      try {
+        await answers(old);
+        const next = await launchDesktop(dir);
+        try {
+          await eventually(async () => existsSync(exe) && readFileSync(exe).equals(embedded), Boolean, () => 'app startup did not replace the running old reader');
+          const outdated = await call(old);
+          expect(outdated?.isError && outdated.content?.[0]?.text === 'AxiomForge was updated. Restart this agent to go on reading.', 'outdated reader did not refuse');
+          const fresh = startReader(exe);
+          try { await answers(fresh); } finally { await fresh.close(); }
+          await open(next.page);
+          await next.page.click(sw);
+          await next.page.waitFor(`!!document.querySelector('${sw}[aria-checked="false"]') && !document.querySelector('.agent-setup-entry')`, 'commands disappear when switched off');
+          expect(readFileSync(exe).equals(embedded), 'switching off removed or changed the reader copy');
+        } finally {
+          await next.stop();
+        }
+      } finally {
+        await old.close();
       }
     },
   },
