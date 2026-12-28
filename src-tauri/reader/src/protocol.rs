@@ -66,7 +66,7 @@ impl Session {
         let invalid = || Some(failure(Value::Null, INVALID_REQUEST, "Not a JSON-RPC 2.0 request."));
         let Some(method) = method.filter(|_| message["jsonrpc"] == "2.0") else { return invalid() };
         let id = message.get("id")?;
-        if !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|id| id.len() <= MAX_ID)) {
+        if !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|id| id.chars().count() <= MAX_ID)) {
             return invalid();
         }
         let params = &message["params"];
@@ -142,7 +142,7 @@ pub fn failure(id: Value, code: i64, message: &str) -> String {
 }
 
 fn tools(params: &Value) -> Result<Value, Value> {
-    if params.get("cursor").is_some() {
+    if !params["cursor"].is_null() {
         return Err(error(INVALID_PARAMS, "There is one page of tools and no cursor."));
     }
     let list: Vec<Value> = TOOLS
@@ -190,6 +190,12 @@ fn call(params: &Value, reader: &mut Reader) -> Result<Value, Value> {
     Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
 }
 
+/// A number without a fraction, however it is written: JSON Schema counts 1.0 and 1e2 as integers.
+fn whole(value: &Value) -> Option<u64> {
+    let written_as_float = || value.as_f64().filter(|number| number.fract() == 0.0 && (0.0..=MAX_CHANGED as f64).contains(number));
+    value.as_u64().or_else(|| written_as_float().map(|number| number as u64))
+}
+
 /// The arguments as the schema allows them, or what to change.
 fn check_get_entity(arguments: &Value) -> Result<String, String> {
     let Some(fields) = arguments.as_object().filter(|fields| fields.contains_key("id")) else {
@@ -198,7 +204,7 @@ fn check_get_entity(arguments: &Value) -> Result<String, String> {
     for (name, value) in fields {
         let most = match name.as_str() {
             "id" | "block" => {
-                if !value.as_str().is_some_and(|text| !text.is_empty() && text.len() <= MAX_ID) {
+                if !value.as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= MAX_ID) {
                     return Err(format!("`{name}` must be a string of 1 to {MAX_ID} characters."));
                 }
                 continue;
@@ -212,7 +218,7 @@ fn check_get_entity(arguments: &Value) -> Result<String, String> {
                 ));
             }
         };
-        if !value.as_u64().is_some_and(|number| number <= most) {
+        if !whole(value).is_some_and(|number| number <= most) {
             return Err(format!("`{name}` must be a whole number from 0 to {most}; take it from `next`, or leave it out."));
         }
     }
@@ -254,6 +260,9 @@ mod tests {
         // The current version, which has no ping.
         assert_eq!(code(&request("tools/list", META)), Some(0));
         assert_eq!(code(&request("tools/list", &format!("{META},\"cursor\":\"x\""))), Some(INVALID_PARAMS));
+        assert_eq!(code(&request("tools/list", &format!("{META},\"cursor\":null"))), Some(0));
+        // A length is in characters, as the schema counts it.
+        assert_eq!(code(&format!(r#"{{"jsonrpc":"2.0","id":"{}","method":"ping"}}"#, "中".repeat(200))), Some(0));
         assert_eq!(code(&request("ping", META)), Some(METHOD_NOT_FOUND));
         assert_eq!(code(&request("resources/list", META)), Some(METHOD_NOT_FOUND));
         assert_eq!(code(&request("tools/list", &META.replace("2026-07-28", "1900-01-01"))), Some(-32022));
@@ -287,5 +296,9 @@ mod tests {
             assert!(refused.contains(names), "{arguments}: {refused}");
         }
         assert!(check_get_entity(&json!({ "id": "a", "changed": 1_800_000_000_000_u64, "offset": 0 })).is_ok());
+        let written: Value = serde_json::from_str(r#"{"id":"a","changed":1.8e12,"offset":1.0,"relationsFrom":1e2,"membersFrom":-0.0}"#).unwrap();
+        assert!(check_get_entity(&written).is_ok());
+        assert!(check_get_entity(&json!({ "id": "中".repeat(200), "block": "🙂".repeat(200) })).is_ok());
+        assert!(check_get_entity(&json!({ "id": "中".repeat(201) })).is_err());
     }
 }

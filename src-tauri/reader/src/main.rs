@@ -120,12 +120,14 @@ fn serve(mut input: impl BufRead, mut output: impl Write, mut reader: Reader) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        match (&mut input).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
+        // Two more than a line may hold: its ending, `\n` or `\r\n`, isn't counted.
+        match (&mut input).take(MAX_LINE as u64 + 2).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let answer = if line.len() > MAX_LINE && !line.ends_with(b"\n") {
-            if input.skip_until(b'\n').is_err() {
+        let message = line.strip_suffix(b"\n").unwrap_or(&line);
+        let answer = if message.strip_suffix(b"\r").unwrap_or(message).len() > MAX_LINE {
+            if !line.ends_with(b"\n") && input.skip_until(b'\n').is_err() {
                 break;
             }
             Some(protocol::failure(Value::Null, -32600, "The request line is longer than 64 KB."))
@@ -212,14 +214,26 @@ mod tests {
     }
 
     #[test]
+    fn a_query_still_running_after_the_time_limit_is_stopped() {
+        let (dir, path) = database("stopped");
+        const LONG: &str = "globalThis.answer = async () => __read(JSON.stringify({ op: 'getEntities', ids: 'x'.repeat(5000).split('') }));";
+        let mut reader = Reader::new(path, LONG, TIME_LIMIT);
+        assert!(reader.call("get_entity", "{}").unwrap().contains(r#""ok":true"#));
+        reader.time = Duration::ZERO;
+        assert!(reader.call("get_entity", "{}").unwrap().contains(r#""ok":false"#));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_line_too_long_is_refused_and_the_next_one_read() {
         // Padded after the message to an exact length: JSON allows trailing space.
         const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         let line = |length: usize| format!("{PING}{}\n", " ".repeat(length - PING.len()));
-        let input = line(MAX_LINE) + &line(MAX_LINE + 1) + &line(200_000) + "\n" + &line(50);
+        let windows = |length: usize| line(length).replace('\n', "\r\n");
+        let input = line(MAX_LINE) + &line(MAX_LINE + 1) + &line(200_000) + "\n" + &line(50) + &windows(MAX_LINE) + &windows(MAX_LINE + 1) + &line(50);
         let mut output = Vec::new();
         serve(input.as_bytes(), &mut output, Reader::new("nowhere".into(), "", TIME_LIMIT));
         let answers: Vec<bool> = std::str::from_utf8(&output).unwrap().lines().map(|line| line.contains("64 KB")).collect();
-        assert_eq!(answers, [false, true, true, false]);
+        assert_eq!(answers, [false, true, true, false, false, true, false]);
     }
 }

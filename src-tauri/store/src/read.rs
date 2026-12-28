@@ -53,6 +53,16 @@ impl std::fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {}
 
+/// The newest of each kind that isn't in the Trash, from the top of (kind, updated_at): only deleted
+/// rows newer than it are stepped over.
+const NEWEST: &str = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', MAX(at) / 1000, 'unixepoch') FROM (
+    SELECT (SELECT updated_at FROM entities INDEXED BY idx_entities_kind_updated
+        WHERE kind = 'note' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1) AS at
+    UNION ALL SELECT (SELECT updated_at FROM entities INDEXED BY idx_entities_kind_updated
+        WHERE kind = 'relation' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1)
+    UNION ALL SELECT (SELECT updated_at FROM entities INDEXED BY idx_entities_kind_updated
+        WHERE kind = 'doc' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1))";
+
 pub struct ReadStore {
     conn: Connection,
 }
@@ -83,13 +93,8 @@ impl ReadStore {
         let _ = self.conn.progress_handler(1000, Some(move || Instant::now() >= deadline));
     }
 
-    /// When a note or relation last changed, in UTC; none in an empty database.
+    /// The newest change among the notes and relations that aren't in the Trash, in UTC.
     pub fn last_edit(&self) -> Option<String> {
-        // One lookup in (kind, updated_at) for each kind.
-        const NEWEST: &str = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', MAX(at) / 1000, 'unixepoch') FROM (
-            SELECT MAX(updated_at) AS at FROM entities WHERE kind = 'note'
-            UNION ALL SELECT MAX(updated_at) FROM entities WHERE kind = 'relation'
-            UNION ALL SELECT MAX(updated_at) FROM entities WHERE kind = 'doc')";
         self.conn.query_row(NEWEST, [], |row| row.get(0)).ok().flatten()
     }
 
@@ -149,6 +154,29 @@ mod tests {
         let add = "INSERT INTO entities (id, kind, created_at, updated_at) VALUES ('A', 'relation', 1, 86400000)";
         Connection::open(&path).unwrap().execute(add, []).unwrap();
         assert_eq!(ReadStore::open(&path).unwrap().last_edit().as_deref(), Some("1970-01-02T00:00:00Z"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_in_the_trash_is_no_edit_and_the_newest_is_found_by_the_index() {
+        let dir = folder("edit");
+        let path = dir.join("db.sqlite");
+        drop(Store::open(path.to_str().unwrap()).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        let add = "INSERT INTO entities (id, kind, created_at, updated_at, deleted_at) VALUES
+            ('live', 'note', 1, 86400000, NULL), ('gone', 'note', 1, 172800000, 1), ('link', 'relation', 1, 259200000, 1)";
+        conn.execute(add, []).unwrap();
+        let newest = || ReadStore::open(&path).unwrap().last_edit();
+        assert_eq!(newest().as_deref(), Some("1970-01-02T00:00:00Z"));
+        conn.execute("UPDATE entities SET deleted_at = 1", []).unwrap();
+        assert_eq!(newest(), None);
+        let mut explain = conn.prepare(&format!("EXPLAIN QUERY PLAN {NEWEST}")).unwrap();
+        let plan: Vec<String> = explain.query_map([], |row| row.get(3)).unwrap().map(Result::unwrap).collect();
+        let found = plan.iter().filter(|step| step.starts_with("SEARCH entities USING INDEX idx_entities_kind_updated"));
+        assert_eq!(found.count(), 3, "{plan:?}");
+        assert!(!plan.iter().any(|step| step.starts_with("SCAN entities") || step.contains("TEMP B-TREE")), "{plan:?}");
+        drop(explain);
+        drop(conn);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
