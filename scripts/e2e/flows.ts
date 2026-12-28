@@ -9,6 +9,7 @@ import { durabilityAndEditorFlows } from './flows/durabilityAndEditor';
 import { editorCoreFlows } from './flows/editorCore';
 import { boardGroupFlows } from './flows/boardGroup';
 import { boardLinkToFlows } from './flows/boardLinkTo';
+import { boardLinkDragFlows } from './flows/boardLinkDrag';
 import { boardRemoveFlows } from './flows/boardRemove';
 import { boardNewNoteFlows } from './flows/boardNewNote';
 import { boardResizeFlows } from './flows/boardResize';
@@ -48,6 +49,7 @@ export const flows: Flow[] = [
   ...boardResizeFlows,
   ...boardNewNoteFlows,
   ...boardLinkToFlows,
+  ...boardLinkDragFlows,
   ...typedAheadFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,

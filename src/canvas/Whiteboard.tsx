@@ -21,6 +21,7 @@ import { CARD_H, CARD_W, buildBoard, edgeGeometry, isHiddenPlacement, moveNodes,
 import { ENTITY_DRAG_TYPE, loadBoardData, placementAt, showOnBoard, withPinned, type ShowRequest } from './boardData';
 import { StateChangedError, type PlacementPart } from '../store/interface';
 import { FarLayer } from './FarLayer';
+import { LinkLayer, type DrawLine } from './LinkLayer';
 import { LinkPicker, type LinkPickState } from './LinkPicker';
 import { NewNoteTitles } from './NewNoteTitle';
 import { gridSpacing, isFar, onlyPieces, pieceAt } from './farBoard';
@@ -204,8 +205,21 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   // ------------------------------------------------------------ nodes: drag, click
   /** Adds a card to the group or takes it out (Ctrl/⌘ or Shift+click, Space). */
   const toggle = (id: string) => choose(toggled(members, id, selectedCard));
+  /** A link asked for by name or by drag: it ends the group, and a group chosen while it is being saved stays. */
+  const isGrouped = useLatest(members.size > 0);
+  const linkNotes = (link: DrawLink) => {
+    endGroup();
+    isGrouped.current = false;
+    onLink({ ...link, keeps: () => !isGrouped.current });
+  };
+  const drawLineRef = useRef<DrawLine | null>(null);
+  /** The id of what the page shows at a point: of the element there, or on a painted board itself of the piece painted there. */
+  const pieceOn = (element: Element | null, at: Point | null) =>
+    element?.closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && at && element === viewportRef.current ? pieceAt(drawn, at) : null);
+  const openLinkPick = (sourceId: string, handle: Element) => setLinkPick({ sourceId, anchor: handle.getBoundingClientRect(), viewport });
   const { drag, takeHold, onNodeDown, onNodeMove, onNodeUp, resize } = useCardDrag({
     ...{ viewId, toWorld, placements: data?.placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef: rightSpent, onError },
+    ...{ boardRef: viewportRef, drawLineRef, onLink: linkNotes, onLinkPress: openLinkPick, pieceOn, busy: () => box.current !== null || panning() },
     // A plain click ends the group now, not when its selection has been read.
     onClick: (id, toggles) => (toggles ? toggle(id) : (endGroup(), onSelect(id))),
   });
@@ -384,7 +398,6 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
   }, [show, loaded, showEntity]);
 
   const newNotes = useNewNotes({ viewId, grouped: members.size > 0, onCreate: onNewNote, onError });
-  const isGrouped = useLatest(members.size > 0);
 
   // ------------------------------------------------------------ right-click menus
   const current = menu && menu.viewport === viewport && (!menu.group || sameIds(menu.group, members));
@@ -399,7 +412,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     setLinkPick(null);
     // The Menu key on the area: the board's menu, for the middle of the view.
     const at = event.button === -1 ? center() : toWorld(event.clientX, event.clientY);
-    const id = (event.target as Element).closest<HTMLElement>('[data-board-id]')?.dataset.boardId ?? (far && drawn && event.button !== -1 ? pieceAt(drawn, at) : null);
+    const id = pieceOn(event.target as Element, event.button === -1 ? null : at);
     setMenu({ id, at, opening: openingOf(event), viewport, group: id !== null && members.has(id) ? members : null });
   };
   const onNodeAction = (node: BoardNode, action: NodeAction) => {
@@ -433,6 +446,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
     nodeMove: onNodeMove,
     nodeUp: onNodeUp,
     nodeKey: onNodeKey,
+    linkFrom: (node, handle) => openLinkPick(node.id, handle),
     remove: (node) => removeFromBoard([node]),
     showHidden,
     expand,
@@ -445,6 +459,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
       nodeMove: (event) => handlers.current.nodeMove(event),
       nodeUp: (event, node) => handlers.current.nodeUp(event, node),
       nodeKey: (event, node) => handlers.current.nodeKey(event, node),
+      linkFrom: (node, handle) => handlers.current.linkFrom(node, handle),
       remove: (node) => handlers.current.remove(node),
       showHidden: (hub) => handlers.current.showHidden(hub),
       expand: (edge, at) => handlers.current.expand(edge, at),
@@ -509,6 +524,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         </div>
 
         {boxing.rect && <div className="select-box" style={boxing.rect} />}
+        <LinkLayer drawRef={drawLineRef} nodesById={nodesById} viewport={viewport} />
 
         {board && board.nodes.length === 0 && (
           <div className="canvas-empty muted">
@@ -531,7 +547,7 @@ export function Whiteboard({ selected, focusId, onSelect, onOpen, onDelete, onEr
         <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label={`Menu of ${subject.loop.label || 'the self-link'}`} items={lineMenu(false)} onPick={(action) => onLineAction(subject.loop, action)} />
       )}
       {menu && subject?.kind === 'space' && <ContextMenu opening={menu.opening} near={nearMenu} onClose={closeMenu} label="Menu of the whiteboard" items={spaceMenu(!!canAddSelected)} onPick={onSpaceAction} />}
-      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={(link) => { endGroup(); isGrouped.current = false; onLink({ ...link, keeps: () => !isGrouped.current }); }} />}
+      {linkPick && viewId && board && <LinkPicker pick={linkPick} nodes={board.nodes} nodesById={nodesById} viewId={viewId} viewport={viewport} far={far} boardRef={viewportRef} near={nearMenu} onDone={closeLinkPick} onLink={linkNotes} />}
     </section>
   );
 }

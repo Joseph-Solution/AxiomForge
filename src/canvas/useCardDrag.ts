@@ -1,12 +1,15 @@
-// The drag of a card on the whiteboard or of its handle, from the press to the release, and what calls it off
+// The drag of a card on the whiteboard or of one of its handles, from the press to the release, and what calls it off
 // (docs/architecture/canvas.md#calling-a-drag-off).
 
-import { useCallback, useEffect, useRef, type Dispatch, type PointerEvent, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch, type PointerEvent, type RefObject, type SetStateAction } from 'react';
 import type { ViewPlacement } from '../core/types';
+import type { DrawLink } from '../app/useEntityActions';
 import { CANCEL_DRAG } from '../ui/cancelDrag';
 import { useLatest } from '../ui/useLatest';
 import { resized, type BoardNode, type Point, type Size, type StoredSize } from './board';
 import { dropped, moveChanges, shifted, sizeChange, type Places } from './groupChanges';
+import { isDrag } from './linkDrag';
+import type { DrawLine } from './LinkLayer';
 import { hold, holdAll, writeFailed, writeLanded, type Dragged, type Pending } from './pending';
 import type { PlacementChange } from './placementSteps';
 import { togglesGroup, type Group } from './selection';
@@ -26,6 +29,10 @@ interface Drag {
   toggles: boolean;
   /** A press on the handle: the card's size then. The drag changes that, and not where it is. */
   size?: Size;
+  /** A press on the link handle: the drag draws a link from the card, and moves nothing. */
+  linkHandle?: Element;
+  /** Where the pointer of a link drag was last, in the window; none while it is still a press. */
+  at?: Point;
 }
 
 const NO_PLACES: Places = new Map();
@@ -47,11 +54,21 @@ interface CardDragProps {
   /** A press released without a drag. */
   onClick: (id: string, toggles: boolean) => void;
   onError: (error: unknown) => void;
+  /** The board's element: it holds the pointer of a link drag, whose card may leave the page. */
+  boardRef: RefObject<HTMLDivElement | null>;
+  /** Draws the line of a link drag (LinkLayer.tsx). */
+  drawLineRef: RefObject<DrawLine | null>;
+  /** A box or a pan is under way: what began first goes on, and no link drag begins. */
+  busy: () => boolean;
+  onLink: (link: DrawLink) => void;
+  /** A press on the link handle released without a drag. */
+  onLinkPress: (id: string, handle: Element) => void;
+  /** The id of what the page shows at a point, `element` being what is there (Whiteboard.tsx). */
+  pieceOn: (element: Element | null, at: Point) => string | null;
 }
 
-export function useCardDrag({ viewId, toWorld, placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError }: CardDragProps) {
+export function useCardDrag({ viewId, toWorld, placements, nodesById, members, place, setDragged, setPending, cancelBox, rightSpentRef, onClick, onError, boardRef, drawLineRef, busy, onLink, onLinkPress, pieceOn }: CardDragProps) {
   const drag = useRef<Drag | null>(null);
-  const latest = useLatest({ onError });
 
   /** Ends the drag or the box in progress, with nothing written or selected. False if there was neither. */
   const callOff = useCallback(() => {
@@ -59,8 +76,51 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     if (!drag.current) return boxEnded;
     drag.current = null;
     setDragged(null);
+    drawLineRef.current?.(null);
     return true;
-  }, [cancelBox, setDragged]);
+  }, [cancelBox, setDragged, drawLineRef]);
+
+  /** The note card that letting go at a point of the window would link `from` to: the one the user sees there. */
+  const targetAt = (from: string, { x, y }: Point) => {
+    const id = pieceOn(document.elementFromPoint(x, y), toWorld(x, y));
+    const node = id ? nodesById.get(id) : undefined;
+    return node?.shape === 'card' && node.id !== from ? node : null;
+  };
+  /** Draws the line to the pointer's last place, and marks what is there now. */
+  const aim = () => {
+    const d = drag.current;
+    if (!d?.at) return;
+    const rect = boardRef.current!.getBoundingClientRect();
+    drawLineRef.current?.({ sourceId: d.id, at: { x: d.at.x - rect.left, y: d.at.y - rect.top }, targetId: targetAt(d.id, d.at)?.id });
+  };
+  // What is under a resting pointer changes with a scroll, a zoom or a reload, and each draws the board again.
+  useLayoutEffect(() => aim());
+  const linkMove = (event: globalThis.PointerEvent) => {
+    const d = drag.current;
+    if (!d?.linkHandle || d.pointerId !== event.pointerId) return;
+    if (event.buttons & 2) return void (rightSpentRef.current = callOff());
+    if (!(event.buttons & 1)) return void callOff(); // the main button let go while another is held
+    if (!d.at && !isDrag(event.clientX - d.startX, event.clientY - d.startY)) return;
+    d.at = { x: event.clientX, y: event.clientY };
+    aim();
+  };
+  const linkUp = (event: globalThis.PointerEvent) => {
+    const d = drag.current;
+    if (!d?.linkHandle || d.pointerId !== event.pointerId) return;
+    drag.current = null;
+    drawLineRef.current?.(null);
+    // Far from the press is a drag, also with no move in between.
+    if (!d.at && !isDrag(event.clientX - d.startX, event.clientY - d.startY)) return void (d.linkHandle.isConnected && onLinkPress(d.id, d.linkHandle));
+    const source = nodesById.get(d.id);
+    const target = targetAt(d.id, { x: event.clientX, y: event.clientY });
+    if (source && target) onLink({ viewId: viewId!, sourceId: source.id, targetId: target.id, sourceName: source.label, targetName: target.label });
+  };
+  const latest = useLatest({ onError, linkMove, linkUp });
+
+  // The card a link drag began on has gone from the board. A reload that keeps it doesn't end the drag.
+  useEffect(() => {
+    if (drag.current?.linkHandle && !nodesById.has(drag.current.id)) callOff();
+  }, [nodesById, callOff]);
 
   // What else calls a drag off (docs/architecture/canvas.md#calling-a-drag-off).
   useEffect(() => {
@@ -73,6 +133,18 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
       event.stopPropagation(); // nor a rename or a menu with the focus
     };
     const onRight = (event: Event) => {
+      const d = drag.current;
+      // A link drag is also called off by a right press without a move, and by a second finger wherever it lands.
+      if (d?.linkHandle && event.type === 'pointerdown') {
+        const { button, pointerId, target } = event as globalThis.PointerEvent;
+        if (button === 2 || pointerId !== d.pointerId) {
+          // Nor a pan, a box or another drag. Beside the board the press does what it always does.
+          if (button === 2 || boardRef.current?.contains(target as Node)) event.stopPropagation();
+          callOff();
+          rightSpentRef.current = button === 2;
+          return;
+        }
+      }
       if (rightSpentRef.current && event.type === 'contextmenu') {
         event.preventDefault();
         event.stopPropagation();
@@ -85,6 +157,10 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     const onAsked = (event: Event) => {
       if (callOff()) event.preventDefault();
     };
+    const onMove = (event: globalThis.PointerEvent) => latest.current.linkMove(event);
+    const onUp = (event: globalThis.PointerEvent) => latest.current.linkUp(event);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('pointerdown', onRight, true);
     window.addEventListener('contextmenu', onRight, true);
@@ -93,6 +169,8 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     window.addEventListener('blur', callOff);
     window.addEventListener(CANCEL_DRAG, onAsked);
     return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onRight, true);
       window.removeEventListener('contextmenu', onRight, true);
@@ -100,7 +178,7 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
       window.removeEventListener('blur', callOff);
       window.removeEventListener(CANCEL_DRAG, onAsked);
     };
-  }, [callOff, rightSpentRef]);
+  }, [callOff, rightSpentRef, boardRef, latest]);
 
   /** The card shows what a write sets until the loaded data has it, or the write fails. */
   const follow = (write: Promise<unknown>) =>
@@ -135,18 +213,28 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
     };
   };
   const onNodeDown = (event: PointerEvent<HTMLDivElement>, node: BoardNode) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+    if (event.button !== 0) return;
+    const link = (event.target as HTMLElement).closest('.node-link');
+    if (!link && (event.target as HTMLElement).closest('button')) return;
     event.stopPropagation();
+    if (link) {
+      event.preventDefault(); // no mouse events after a finger's tap: one of them would close the chooser at once
+      if (drag.current || busy()) return;
+      event.currentTarget.focus({ preventScroll: true }); // as a press on a card does
+      takeHold(event, node, boardRef.current!);
+      drag.current!.linkHandle = link;
+      return;
+    }
     // The handle takes the pointer itself, so that a double-click after a press on it is seen to be on it.
     const handle = (event.target as HTMLElement).closest<HTMLElement>('.node-resize');
     takeHold(event, node, handle ?? event.currentTarget, handle ? { w: node.w, h: node.h } : undefined);
   };
   const onNodeMove = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    if (!d || d.pointerId !== event.pointerId) return;
+    if (!d || d.linkHandle || d.pointerId !== event.pointerId) return;
     // The right button pressed too. (A release that never came is a lost capture: the browser says so first.)
     if (event.buttons & 2) return void (rightSpentRef.current = callOff());
-    if (!d.by && Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < 4) return;
+    if (!d.by && !isDrag(event.clientX - d.startX, event.clientY - d.startY)) return;
     // Points of the board, so a zoom or a pan in mid-drag is right by itself.
     const at = toWorld(event.clientX, event.clientY);
     const by = (d.by = { x: at.x - d.from.x, y: at.y - d.from.y });
@@ -154,7 +242,7 @@ export function useCardDrag({ viewId, toWorld, placements, nodesById, members, p
   };
   const onNodeUp = (event: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    if (!d || d.pointerId !== event.pointerId) return;
+    if (!d || d.linkHandle || d.pointerId !== event.pointerId) return;
     drag.current = null;
     setDragged(null);
     const { by } = d; // what is shown is what is written

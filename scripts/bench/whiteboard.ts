@@ -210,6 +210,45 @@ async function measureBoard(page: Page, viewId: string, cards: number): Promise<
     const together = await drag(true);
     console.log(`| ${cards} | ${where}, ${(v.k * 100).toFixed(1)}% | ${spread(opened)} | ${spread(dragged.times)} | ${dragged.pause.toFixed(0)} | ${spread(panned)} | ${spread(zoomed)} | ${boxed ? spread(boxed) : '—'} | ${spread(together.times)} | ${together.pause.toFixed(0)} | ${elements} |`);
   };
+  /**
+   * Drags a card's link handle about and calls it off, after a press at 100%: there, zoomed out to 20% in mid-drag,
+   * and going to and fro across 35%, where the board becomes painted. The last also with no drag, to tell them apart.
+   */
+  const linkDrags = async () => {
+    const found: number[][] = [];
+    for (const [zoom, held, across] of [[1, true, false], [0.2, true, false], [0.36, true, true], [0.36, false, true]] as const) {
+      await page.click('.zoom-controls .zoom-level');
+      await sleep(500);
+      if ((await page.count('.node-link')) === 0) return null; // a build from before there was one
+      const v = await view();
+      const middle = { x: v.left + v.width / 2, y: v.top + v.height / 2 };
+      const column = Math.round(((v.width / 2 - v.x) / v.k - 100) / COLUMN);
+      const row = Math.round(((v.height / 2 - v.y) / v.k - 38) / ROW);
+      // The handle: the middle of the bottom edge of the card nearest the middle of the view.
+      const from = { x: v.left + v.x + (column * COLUMN + 100) * v.k, y: v.top + v.y + (row * ROW + 76) * v.k };
+      const buttons = held ? 1 : 0;
+      const zoomTo = async (k: number) =>
+        page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: middle.x, y: middle.y, deltaX: 0, deltaY: -Math.log(k / (await view()).k) / 0.002, modifiers: CTRL, buttons });
+      await page.mouse('mouseMoved', { x: from.x, y: from.y - 30 }, { button: 'none' });
+      await page.mouse('mouseMoved', from, { button: 'none' });
+      if (held) await page.mouse('mousePressed', from, { buttons: 1 });
+      if (zoom !== 1) await zoomTo(zoom);
+      await sleep(300);
+      found.push(
+        await steps(async (i) => {
+          if (across && i % 10 === 5) await zoomTo(0.34);
+          if (across && i % 10 === 0) await zoomTo(0.36);
+          await page.mouse('mouseMoved', { x: middle.x + ((i % 20) - 10) * 25, y: middle.y + ((i % 14) - 7) * 20 }, held ? { buttons: 1 } : { button: 'none' });
+        }),
+      );
+      if (held) {
+        if ((await page.count('.link-layer line')) !== 1) throw new Error('no link was being dragged');
+        await page.press('Escape');
+        await page.mouse('mouseReleased', from, { buttons: 0 });
+      }
+    }
+    return found.map(spread);
+  };
   await measure('zoomed in');
   await page.click('.zoom-controls button', 'Fit');
   await sleep(500); // kept with the database by now
@@ -219,6 +258,8 @@ async function measureBoard(page: Page, viewId: string, cards: number): Promise<
   await page.wheel({ x: v.left + v.width / 2, y: v.top + v.height / 2 }, -Math.log(0.2 / v.k) / 0.002, 2);
   await sleep(500);
   await measure('with names');
+  const linked = await linkDrags();
+  if (linked) console.log(`link drag, ${cards} cards: near ${linked[0]} | out to 20% ${linked[1]} | across 35% ${linked[2]} | the same zooming with no drag ${linked[3]}`);
   await page.click('.zoom-controls .zoom-level');
   await sleep(500);
 }
