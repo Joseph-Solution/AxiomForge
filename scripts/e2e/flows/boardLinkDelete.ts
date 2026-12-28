@@ -43,15 +43,19 @@ const N2 = card('n2', 'Note2', 280, 440);
 const E = card('e', 'Echo', 1500, 0);
 const F = card('f', 'Foxtrot', 1760, 0);
 const G = card('g', 'Golf', 1630, 260);
-const CARDS = [A, B, C, D, N1, N2, E, F, G];
+const P1 = card('p1', 'Arc1', 1500, 480);
+const P2 = card('p2', 'Arc2', 2000, 480);
+const CARDS = [A, B, C, D, N1, N2, E, F, G, P1, P2];
 const MAIN = { x: ORIGIN.x + 240, y: ORIGIN.y + 260 };
 const HUB = { x: ORIGIN.x + 1730, y: ORIGIN.y + 150 };
+const CURVE = { x: ORIGIN.x + 1850, y: ORIGIN.y + 460 };
 
 const AB = 'e2e-f105-ab'; // drawn, no name (curved parallel with BA)
 const BA = 'e2e-f105-ba'; // beside it, with a name (curved parallel with AB)
 const STRAIGHT = 'e2e-f105-straight'; // single straight link, untitled with notes
 const SELF = 'e2e-f105-self';
 const HUB_ID = 'e2e-f105-hub';
+const ARCS = [0, 1, 2, 3, 4].map((i) => `e2e-f105-arc-${i}`); // 5 parallel links: outer bend is 72 world units (> 6 screen px from its chord even at 25% zoom)
 const AB_NAME = `${A.name} → ${B.name}`;
 const ANNOTATION = 'F105 Annotation';
 
@@ -76,6 +80,7 @@ function seedRows(viewId: string) {
     link(BA, B.id, A.id, { title: 'F105 Named' }),
     link(STRAIGHT, N1.id, N2.id, { content: notedContent, plainText: `${ANNOTATION}\nsecond line` }),
     link(SELF, C.id, C.id, { title: 'F105 Self' }),
+    ...ARCS.map((id) => link(id, P1.id, P2.id)),
     { entity: entity(HUB_ID, 201, { kind: 'relation', linkOrigin: 'explicit', title: 'F105 Hub' }), roles: [E, F, G].map((n, i) => slot(HUB_ID, n.id, `role ${i}`, i)) },
   ];
   return {
@@ -213,11 +218,12 @@ async function spot(page: Page, id: string): Promise<Point> {
 
 /**
  * A point on the bare stroke of edge or loop `id` (at fraction `frac` along its SVG path), plus a unit
- * perpendicular normal and the world point. Checked to hit `.canvas-viewport`, never a dot, label or card.
+ * perpendicular normal, the world point, and its distance to the straight chord between its ends (world units).
+ * Checked to hit `.canvas-viewport`, never a dot, label or card.
  */
-async function bareStroke(page: Page, id: string, frac = 0.2): Promise<{ page: Point; world: Point; normal: Point }> {
+async function bareStroke(page: Page, id: string, frac = 0.2): Promise<{ page: Point; world: Point; normal: Point; chordDist: number }> {
   await drawn(page, id);
-  const found = await page.evaluate<{ page: Point; world: Point; normal: Point; hit: string }>(`(() => {
+  const found = await page.evaluate<{ page: Point; world: Point; normal: Point; chordDist: number; hit: string }>(`(() => {
     const el = document.querySelector('${line(id)}');
     const mx = parseFloat(el.style.left), my = parseFloat(el.style.top);
     const isLoop = el.classList.contains('loop-label');
@@ -232,9 +238,15 @@ async function bareStroke(page: Page, id: string, frac = 0.2): Promise<{ page: P
       return Math.hypot(mid[0] - mx, mid[1] - my) < 1;
     });
     if (!match) throw new Error('no SVG path for ' + ${JSON.stringify(id)});
+    const nums = match.getAttribute('d').match(/-?[\\d.]+(?:e-?\\d+)?/g).map(Number);
+    const [sx, sy, ex, ey] = [nums[0], nums[1], nums[nums.length - 2], nums[nums.length - 1]];
     const len = match.getTotalLength();
     const w = match.getPointAtLength(len * ${frac});
     const w2 = match.getPointAtLength(Math.min(len, len * ${frac} + 2));
+    const [cdx, cdy] = [ex - sx, ey - sy];
+    const clen2 = cdx * cdx + cdy * cdy;
+    const ct = clen2 ? Math.max(0, Math.min(1, ((w.x - sx) * cdx + (w.y - sy) * cdy) / clen2)) : 0;
+    const chordDist = Math.hypot(w.x - (sx + cdx * ct), w.y - (sy + cdy * ct));
     const ctm = match.getScreenCTM();
     const toScreen = (p) => ({ x: ctm.a * p.x + ctm.c * p.y + ctm.e, y: ctm.b * p.x + ctm.d * p.y + ctm.f });
     const s = toScreen(w), s2 = toScreen(w2);
@@ -244,11 +256,12 @@ async function bareStroke(page: Page, id: string, frac = 0.2): Promise<{ page: P
       page: s,
       world: { x: w.x, y: w.y },
       normal: { x: -(s2.y - s.y) / d, y: (s2.x - s.x) / d },
+      chordDist,
       hit: hit?.matches('.canvas-viewport') ? 'viewport' : (hit?.className || hit?.tagName || 'none'),
     };
   })()`);
   expect(found.hit === 'viewport', `bare stroke of ${id} at ${JSON.stringify(found.page)} hit "${found.hit}", not the bare viewport`);
-  return { page: found.page, world: found.world, normal: found.normal };
+  return { page: found.page, world: found.world, normal: found.normal, chordDist: found.chordDist };
 }
 
 async function menuAt(page: Page, at: Point, items: string, what: string): Promise<void> {
@@ -342,8 +355,23 @@ async function theMenus({ page }: Target, inlineId: string): Promise<{ curvedWor
   await bring(page, HUB);
   await menuOf(page, `${HUB_ID}-0`, PLAIN);
   await closeMenu(page);
+
+  // Outer curved arc (bend = -72): press more than 6 screen px away from its straight chord (even at 25% painted zoom), with no second line near it.
+  await bring(page, CURVE);
+  const outer = await bareStroke(page, ARCS[0], 0.35);
+  const inner = await bareStroke(page, ARCS[1], 0.35);
+  expect(outer.chordDist * 0.25 > 6, `outer curve is only ${(outer.chordDist * 0.25).toFixed(1)} px from its chord at 25% zoom`);
+  expect(Math.hypot(outer.world.x - inner.world.x, outer.world.y - inner.world.y) * 0.25 > 6, 'next parallel arc is within 6 screen px at 25% zoom');
+  await menuAt(page, outer.page, EXPLICIT, `bare outer curve ${ARCS[0]}`);
+  expect((await outlinedLine(page)) === ARCS[0], `bare outer curve outlined "${await outlinedLine(page)}", not ${ARCS[0]}`);
+  await closeMenu(page);
+  const outerSign = (outer.page.x - inner.page.x) * outer.normal.x + (outer.page.y - inner.page.y) * outer.normal.y >= 0 ? 1 : -1;
+  const outerNormal = { x: outer.normal.x * outerSign, y: outer.normal.y * outerSign };
+  await menuAt(page, { x: outer.page.x + outerNormal.x * 12, y: outer.page.y + outerNormal.y * 12 }, SPACE, '12 px beside outer curved line');
+  await closeMenu(page);
+
   await bring(page, MAIN);
-  return { curvedWorld: ab.world, curvedNormal };
+  return { curvedWorld: outer.world, curvedNormal: outerNormal };
 }
 
 async function painted(target: Target, curvedWorld: Point, curvedNormal: Point): Promise<void> {
@@ -360,13 +388,13 @@ async function painted(target: Target, curvedWorld: Point, curvedNormal: Point):
     await menuAt(page, { x: straightPt.x + 12, y: straightPt.y }, SPACE, '12 px beside painted straight line');
     await closeMenu(page);
 
-    // Curved painted bare line (AB at t = 0.15, outside DOT_REACH of its dot).
-    await bring(page, MAIN);
-    await zoomTo(page, 0.25, MAIN);
+    // Curved painted bare line (ARCS[0] at t = 0.35: > 6 screen px from its chord and from every other line at 25% zoom).
+    await bring(page, CURVE);
+    await zoomTo(page, 0.25, CURVE);
     await page.waitFor(PAINTED, 'painted board for curved line');
     const curvedPt = await onPage(page, curvedWorld);
     await menuAt(page, curvedPt, EXPLICIT, 'painted bare curved line');
-    expect((await outlinedLine(page)) === AB, `painted curved outlined "${await outlinedLine(page)}", not ${AB}`);
+    expect((await outlinedLine(page)) === ARCS[0], `painted curved outlined "${await outlinedLine(page)}", not ${ARCS[0]}`);
     await closeMenu(page);
     await menuAt(page, { x: curvedPt.x + curvedNormal.x * 12, y: curvedPt.y + curvedNormal.y * 12 }, SPACE, '12 px beside painted curved line');
     await closeMenu(page);
