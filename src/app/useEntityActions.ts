@@ -227,7 +227,8 @@ export function useEntityActions(options: EntityActionsOptions) {
           if (fresh && fresh.deletedAt == null && stillAsked()) setSelectedEntity(fresh);
         }
       } catch (e) {
-        reportError(isRefusal(e) ? new UserNotice('That note is no longer active, so the link wasn’t created.') : e);
+        const gone = slot ? 'That relation or note is no longer active, so nothing was added.' : 'That note is no longer active, so the link wasn’t created.';
+        reportError(isRefusal(e) ? new UserNotice(gone) : e);
       }
     },
     [intent, offerUndo, pendingSaved, reportError, setSelectedEntity, showToast],

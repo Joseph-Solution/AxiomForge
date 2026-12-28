@@ -134,7 +134,7 @@ export interface GraphStoreOptions {
 function isAsExpected(role: RelationRole, expect: NonNullable<RoleCheck['expect']>): boolean {
   if (expect === 'present') return true;
   const { roleName, targetId = role.targetId, targetBlockId = role.targetBlockId } = expect;
-  return role.roleName === roleName && role.targetId === targetId && (role.targetBlockId ?? null) === (targetBlockId ?? null);
+  return role.roleName === roleName && role.targetId === targetId && (role.targetBlockId || null) === (targetBlockId || null);
 }
 
 export class GraphStore implements IGraphStore {
@@ -608,6 +608,9 @@ export class GraphStore implements IGraphStore {
       // The member first; a check below that throws leaves it unwritten too.
       if (input.newTarget) await putNewNote(tx, now, input.targetId, input.newTarget.title, titleStamp);
       if (input.undoing && input.restoreTarget) await restoreCascade(tx, now, input.targetId);
+      if (input.keepExisting) {
+        for (const id of [input.relationId, input.targetId]) if (!(await isActiveId(tx, id))) throw new StateChangedError([id]);
+      }
       let revive = false;
       if (input.undoing) {
         const found = await tx.getEntity(input.relationId);

@@ -3828,10 +3828,10 @@ export function describeStoreContract(harness: StoreHarness): void {
           await store.linkRole({ relationId: rel.id, targetId: b, roleName: 'member' });
           const add = () => store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true });
           await store.deleteEntity(a);
-          await expect(add()).rejects.toThrow(/deleted/);
+          await expect(add()).rejects.toThrow(/Changed since/);
           await store.restoreEntity(a);
           await store.deleteEntity(rel.id);
-          await expect(add()).rejects.toThrow(/deleted/);
+          await expect(add()).rejects.toThrow(/Changed since/);
         });
 
         test('asked twice at once, from two windows, it makes one slot', async () => {
@@ -3854,6 +3854,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             'the role renamed': (store: IGraphStore) => store.patchRole('s', { roleName: 'cause' }),
             'another note in the slot': (store: IGraphStore, other: string) => store.swapMember('s', { targetId: other, targetBlockId: null }),
             'a block in the slot': (store: IGraphStore) => store.patchRole('s', { targetBlockId: 'blk' }),
+            'an empty block in the slot, which is none': (store: IGraphStore) => store.patchRole('s', { targetBlockId: '' }),
             'the note in the Trash': (store: IGraphStore, _: string, a: string) => store.deleteEntity(a),
             'the note deleted for good': async (store: IGraphStore, _: string, a: string) => {
               await store.deleteEntity(a);
@@ -3878,6 +3879,7 @@ export function describeStoreContract(harness: StoreHarness): void {
             'the role renamed': 'refused',
             'another note in the slot': 'refused',
             'a block in the slot': 'refused',
+            'an empty block in the slot, which is none': 'done, then done',
             'the note in the Trash': 'done, then refused',
             'the note deleted for good': 'refused',
           });

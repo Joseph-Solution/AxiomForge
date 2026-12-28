@@ -1,7 +1,7 @@
 // The link handle of a card let go on a relation's hub: the note joins that relation (F104; decision #156).
 
 import { VIEW_ID } from '../boardRows';
-import { CTRL, type Page } from '../cdp';
+import { CTRL, sleep, type Page } from '../cdp';
 import type { Target } from '../targets';
 import { bring, onLargeBoard, PAINTED, TWO, middleOf, zoomTo } from './farBoard';
 import { redo, undo } from './boardGroup';
@@ -34,9 +34,9 @@ const RELATIONS: Array<{ key: string; pos?: Point; members: Array<[string, strin
 ];
 const BASE = ['m1:cause', 'm2:effect'];
 
-/** The stored slots of a relation, as "member:role" in their order. */
-const slots = (page: Page, key: string) =>
-  page.evaluate<string[]>(`(async () => {
+/** Every stored slot of the fixture's relations, those with generated ids too. */
+const storedSlots = (page: Page) =>
+  page.evaluate<Array<{ id: string; relationId: string; targetId: string; roleName: string; sortOrder: number }>>(`(async () => {
     let roles;
     if (window.__TAURI_INTERNALS__) {
       const reply = JSON.parse(await window.__TAURI_INTERNALS__.invoke('store_call', { request: JSON.stringify({ op: 'readAll' }) }));
@@ -49,8 +49,11 @@ const slots = (page: Page, key: string) =>
       roles = await new Promise((resolve, reject) => { read.onsuccess = () => resolve(read.result); read.onerror = () => reject(read.error); });
       db.close();
     }
-    return roles.filter((r) => r.relationId === ${JSON.stringify(id(key))}).sort((a, b) => a.sortOrder - b.sortOrder).map((r) => r.targetId.replace('e2e-f104-', '') + ':' + r.roleName);
+    return roles.filter((r) => r.relationId.startsWith('e2e-f104-'));
   })()`);
+/** The stored slots of a relation, as "member:role" in their order. */
+const slots = async (page: Page, key: string) =>
+  (await storedSlots(page)).filter((r) => r.relationId === id(key)).sort((a, b) => a.sortOrder - b.sortOrder).map((r) => `${r.targetId.replace('e2e-f104-', '')}:${r.roleName}`);
 /** A stored entity, whole. */
 const stored = (page: Page, entity: string) =>
   page.evaluate<string>(`(async () => {
@@ -134,8 +137,8 @@ async function placed({ page }: Target): Promise<void> {
   await slotsAre(page, 'hub', BASE, 'the first undone again');
 }
 
-/** The first write held, or refused. */
-async function held({ page, platform }: Target): Promise<void> {
+/** The first write held, or refused; a relation that has gone since the board was drawn. */
+async function held({ page, platform }: Target, rows: Rows): Promise<void> {
   const to = await onHub(page);
   let letGo = await holdWrites(page, platform);
   await join(page, 'n3', to, 'hub');
@@ -162,6 +165,33 @@ async function held({ page, platform }: Target): Promise<void> {
   await settled(page);
   expect((await slots(page, 'hub')).join() === BASE.join(), 'a failed write left a member');
   await page.click('.toast-error button', 'Dismiss'); // the long message can cover a hub on a small window
+
+  // A group made while the write is held stays.
+  const status = () => page.evaluate<string>(`document.querySelector('.inspector-pane [role="status"]').textContent`);
+  letGo = await holdWrites(page, platform);
+  await join(page, 'n4', to, 'hub');
+  await click(page, name('n1'), CTRL);
+  await click(page, name('n2'), CTRL);
+  await eventually(status, (now) => now !== '', () => 'no group was made while the write was held');
+  await letGo();
+  await slotsAre(page, 'hub', [...BASE, 'n4:member'], 'a drop with a group made after it');
+  await settled(page);
+  await sleep(300);
+  expect((await status()) !== '', 'the join’s arrival ended a group made since');
+  await page.press('Escape');
+  await undo(page);
+  await slotsAre(page, 'hub', BASE, 'its undo');
+
+  // Trashed behind the board's back, so the hub is still drawn.
+  const gone = rows.entities.find((e) => e.id === id('rest'))!;
+  const rest = await slots(page, 'rest');
+  const trashed = { ...gone, deletedAt: Date.now() };
+  await writeRows(page, { entities: [trashed], roles: [] });
+  await join(page, 'n4', await middle(page, node(HIDDEN)), 'rest');
+  await toast(page, 'That relation or note is no longer active, so nothing was added.', 'no sentence for a relation that has gone', '.toast-error span');
+  expect((await slots(page, 'rest')).join() === rest.join(), 'a relation that has gone got a member');
+  await writeRows(page, { entities: [gone], roles: [] });
+  await page.click('.toast-error button', 'Dismiss');
 }
 
 /** An automatic hub stays automatic and moves; what lies on a hub counts as the hub. */
@@ -171,6 +201,13 @@ async function others({ page }: Target): Promise<void> {
   await slotsAre(page, 'auto', ['m1:member', 'm2:member', 'm3:member', 'n2:member'], 'a drop on an automatic hub');
   await shows(page, AUTO, 'a drop on an automatic hub');
   await eventually(() => placeOf(page, AUTO), (now) => now !== was, () => 'the automatic hub did not move to the middle of its members');
+  const off = async () => {
+    const hub = await middle(page, node(AUTO));
+    const members = await Promise.all(['m1', 'm2', 'm3', 'n2'].map((key) => middle(page, node(name(key)))));
+    const mean = (axis: 'x' | 'y') => members.reduce((sum, m) => sum + m[axis], 0) / members.length;
+    return Math.hypot(hub.x - mean('x'), hub.y - mean('y')) / ZOOM;
+  };
+  await eventually(off, (units) => units < 1.5, (units) => `the automatic hub is ${units} units from the middle of its members`);
   expect((await page.count(`${node(AUTO)}.auto`)) === 1, 'the automatic hub was pinned');
   await undo(page);
   await eventually(() => placeOf(page, AUTO), (now) => now === was, (now) => `after undo the automatic hub is at ${now}, not ${was}`);
@@ -239,15 +276,17 @@ export const boardLinkHubFlows: Flow[] = [
       try {
         await reload(page);
         await showWhiteboard(page);
+        // The kept view is read before the cards: set sooner, the view would be overwritten.
+        await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Fit' && !b.disabled)`, 'the board’s cards');
         await page.click('.zoom-level');
         await bring(page, MIDDLE);
         await zoomTo(page, ZOOM, MIDDLE);
-        for (const part of [placed, held, others]) await timed(part.name, () => part(target));
+        for (const part of [placed, held, others]) await timed(part.name, () => part(target, rows));
         await timed('painted', () => onLargeBoard(target, () => painted(target)));
       } finally {
         await reload(page); // lets go of writes a failed check left held
         await showEditor(page);
-        await writeRows(page, rows, true);
+        await writeRows(page, { ...rows, roles: await storedSlots(page) }, true);
         await reload(page);
       }
     },
@@ -261,6 +300,8 @@ async function timed(what: string, part: () => Promise<void>): Promise<void> {
   });
   console.log(`      F104 ${what}: ${Date.now() - from} ms`);
 }
+
+type Rows = ReturnType<typeof seedRows>;
 
 function seedRows(viewId: string) {
   const stamp = Date.now();

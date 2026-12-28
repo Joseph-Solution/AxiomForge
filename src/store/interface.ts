@@ -258,7 +258,8 @@ export interface LinkRoleInput {
   restoreTarget?: boolean;
   /**
    * The member is added once: if it has a slot for the whole entity already, under whatever role, that slot is
-   * returned and nothing is written.
+   * returned and nothing is written. For a user's own addition; not to be combined with `undoing` or `restoreTarget`. A relation or member that
+   * has gone is refused with StateChangedError.
    */
   keepExisting?: boolean;
 }
