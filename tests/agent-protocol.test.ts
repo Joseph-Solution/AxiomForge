@@ -4,12 +4,11 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 import type { EntityAnswer, GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
-import { openRustDatabase, readerProgram, tempDatabaseDir } from './rustStore';
+import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const CURRENT = { pin: '2026-07-28' };
 
@@ -95,9 +94,7 @@ describe('the reader program as a server', () => {
     await note('abyss', 'Abyss');
     const deep = 100_000;
     const content = `${'{"type":"blockquote","content":['.repeat(deep)}${']}'.repeat(deep)}`;
-    const database = new Database(join(dir, 'axiomforge.sqlite'));
-    database.run('UPDATE entities SET content = ? WHERE id = ?', [`{"type":"doc","content":[${content}]}`, 'abyss']);
-    database.close();
+    runSql(join(dir, 'axiomforge.sqlite'), 'UPDATE entities SET content = ? WHERE id = ?', `{"type":"doc","content":[${content}]}`, 'abyss');
     const { child, output } = piped();
     child.stdin.write(requests(1, { id: 'nested' }) + requests(1, { id: 'abyss' }) + requests(1, { id: 'beta' }));
     child.stdin.end();

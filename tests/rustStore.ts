@@ -16,8 +16,8 @@ const targetDir = join(workspace, 'target', 'bun-ffi');
 
 export const readerProgram = join(targetDir, 'debug', process.platform === 'win32' ? 'axiomforge-reader.exe' : 'axiomforge-reader');
 
-function run(cmd: string[], cwd: string) {
-  const done = Bun.spawnSync(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
+function run(cmd: string[], cwd: string, input = '') {
+  const done = Bun.spawnSync(cmd, { cwd, stdin: Buffer.from(input), stdout: 'pipe', stderr: 'pipe' });
   if (done.exitCode !== 0) throw new Error(`${cmd.join(' ')} failed:\n${done.stderr}`);
 }
 
@@ -63,6 +63,14 @@ export function openRustDatabase(path: string): SqliteTransport {
     },
     close,
   };
+}
+
+/** Runs one statement in a process of its own: a second SQLite in this one would, on macOS and Linux,
+ * drop the Rust store's file locks when it closes. */
+export function runSql(path: string, sql: string, ...values: string[]) {
+  // Through standard input: a command line can't hold a large body.
+  const script = "import { Database } from 'bun:sqlite'; const [path, sql, values] = await Bun.stdin.json(); new Database(path).run(sql, values);";
+  run([process.execPath, '-e', script], workspace, JSON.stringify([path, sql, values]));
 }
 
 /**
