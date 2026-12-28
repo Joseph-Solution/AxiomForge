@@ -10,7 +10,7 @@ import type { ListRow } from './listRows';
 const UNTITLED = getDisplayName({ kind: 'relation', content: '' });
 const EMPTY: ReadonlyMap<string, string> = new Map();
 
-export const listRelationName = (r: Pick<Entity, 'kind' | 'title' | 'plainText'> & { content?: string }, roles: readonly RoleWithTarget[]): string =>
+export const listRelationName = (r: Pick<Entity, 'kind' | 'title' | 'plainText'> & { content?: string }, roles: readonly RoleWithTarget<Pick<Entity, 'kind' | 'title' | 'plainText'> & { content?: string }>[]): string =>
   r.title?.trim() || r.plainText?.trim() ? getDisplayName(r) : relationName(r, roles);
 
 export const isUntitledRelationSummary = (e: Pick<EntitySummary, 'kind' | 'titled' | 'name'>): boolean =>

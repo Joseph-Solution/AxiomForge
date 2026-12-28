@@ -1,8 +1,8 @@
 // A large board zoomed far out (decision #129): when it is painted, what is under a point, and what the painting shows.
 
 import { describe, expect, test } from 'bun:test';
-import { buildBoard, loopGeometry, type Board, type BoardNode, type Point } from '../src/canvas/board';
-import { FAR_PIECES, FAR_ZOOM, NAMES_ZOOM, gridSpacing, isFar, onlyPieces, paintBoard, pieceAt, shortName, type FarColours } from '../src/canvas/farBoard';
+import { buildBoard, curveControl, loopGeometry, type Board, type BoardNode, type Point } from '../src/canvas/board';
+import { FAR_PIECES, FAR_ZOOM, NAMES_ZOOM, gridSpacing, isFar, lineAt, onlyPieces, paintBoard, pieceAt, shortName, type FarColours } from '../src/canvas/farBoard';
 import { visibleBoard, type DrawnBoard } from '../src/canvas/visibleBoard';
 import type { Entity } from '../src/core/types';
 import type { BoardEntity } from '../src/store/interface';
@@ -57,9 +57,9 @@ describe('pieceAt', () => {
   const drawn = drawnOf(board);
   const at = (x: number, y: number) => pieceAt(drawn, { x, y });
 
-  test('finds a card anywhere in it, its borders too, and nothing beside it', () => {
-    expect([at(0, 0), at(100, 10), at(600, 76), at(800, 76)]).toEqual(['a', 'a', 'b', 'b']);
-    expect([at(-1, 0), at(801, 76), at(100, 300)]).toEqual([null, null, null]);
+  test('finds a card anywhere in it, its borders too, and nothing beside it or in a rounded corner', () => {
+    expect([at(8, 0), at(0, 38), at(100, 10), at(600, 38), at(700, 76), at(800, 38)]).toEqual(['a', 'a', 'a', 'b', 'b', 'b']);
+    expect([at(0, 0), at(-1, 38), at(801, 38), at(100, 300)]).toEqual([null, null, null, null]);
   });
 
   test('where cards overlap, the one drawn last, as on the page', () => {
@@ -80,9 +80,103 @@ describe('pieceAt', () => {
     expect(pieceAt(drawnOf(covered), mid)).toBe('over');
   });
 
-  test('an automatic hub, by the relation it stands for', () => {
+  test('an automatic hub, by the relation it stands for, and its rounded corner lets through what lies beneath', () => {
     const hub = board.nodes.find((n) => n.shape === 'hub')!;
     expect(at(hub.x + hub.w / 2, hub.y + hub.h / 2)).toBe('hub');
+    // Top-left transparent corner of the pill (radius h / 2 = 22) over nothing: null.
+    const corner = { x: hub.x + 2, y: hub.y + 2 };
+    expect(at(corner.x, corner.y)).toBeNull();
+    // Same hub corner over a card: finds the card beneath.
+    const overCard = drawnOf(boardOf({ b: [600, 0], c: [0, 600], d: [600, 600], under: [hub.x - 20, hub.y - 20] }, { hub: ['b', 'c', 'd'] }));
+    const h1 = overCard.nodes.find((n) => n.shape === 'hub')!;
+    expect(pieceAt(overCard, { x: h1.x + 2, y: h1.y + 2 })).toBe('under');
+    // Same hub corner over a line: pieceAt returns null and lineAt hits the visible line.
+    const overLine = drawnOf(boardOf({ l: [0, h1.y - 34], r: [900, h1.y - 34], b: [600, 0], c: [0, 600], d: [600, 600] }, { across: ['l', 'r'], hub: ['b', 'c', 'd'] }));
+    const h2 = overLine.nodes.find((n) => n.shape === 'hub')!;
+    const cornerOnLine = { x: h2.x + 3, y: h2.y + 4 };
+    expect(pieceAt(overLine, cornerOnLine)).toBeNull();
+    expect(lineAt(overLine, cornerOnLine, 6)).toBe('across');
+  });
+});
+
+describe('lineAt', () => {
+  const board = boardOf(
+    { a: [0, 0], b: [600, 0], c: [0, 400], d: [600, 400], e: [0, 800], f: [600, 800] },
+    { straight: ['a', 'b'], twin1: ['c', 'd'], twin2: ['d', 'c'], loop0: ['a', 'a'], loop1: ['a', 'a'], hub: ['b', 'e', 'f'] },
+  );
+  const drawn = drawnOf(board);
+  const edgeOf = (id: string) => drawn.edges.find((e) => e.edge.id === id)!;
+  const quadAt = (id: string, t: number): Point => {
+    const { start, end } = edgeOf(id).geometry;
+    const c = curveControl(edgeOf(id).geometry);
+    const u = 1 - t;
+    return { x: u * u * start.x + 2 * u * t * c.x + t * t * end.x, y: u * u * start.y + 2 * u * t * c.y + t * t * end.y };
+  };
+  const loopAt = (index: number, t: number): Point => {
+    const { start, out, back, end } = loopGeometry(board.nodes.find((n) => n.id === 'a')!, index).curve;
+    const u = 1 - t;
+    return {
+      x: u * u * u * start.x + 3 * u * u * t * out.x + 3 * u * t * t * back.x + t * t * t * end.x,
+      y: u * u * u * start.y + 3 * u * u * t * out.y + 3 * u * t * t * back.y + t * t * t * end.y,
+    };
+  };
+
+  test('straight line: hits on stroke and within reach, misses past reach and past ends', () => {
+    const { start, end } = edgeOf('straight').geometry;
+    const qx = start.x + (end.x - start.x) * 0.25;
+    expect(lineAt(drawn, { x: qx, y: start.y }, 6)).toBe('straight');
+    expect(lineAt(drawn, { x: qx, y: start.y + 6 }, 6)).toBe('straight');
+    expect(lineAt(drawn, { x: qx, y: start.y - 6 }, 6)).toBe('straight');
+    expect(lineAt(drawn, { x: qx, y: start.y + 6.1 }, 6)).toBeNull();
+    expect(lineAt(drawn, { x: qx, y: start.y + 12 }, 6)).toBeNull();
+    expect(lineAt(drawn, { x: start.x - 10, y: start.y }, 6)).toBeNull();
+    expect(lineAt(drawn, { x: end.x + 10, y: end.y }, 6)).toBeNull();
+    // Zoomed out (20%): 6 screen px is 30 world units.
+    expect(lineAt(drawn, { x: qx, y: start.y + 29 }, 6 / 0.2)).toBe('straight');
+    expect(lineAt(drawn, { x: qx, y: start.y + 31 }, 6 / 0.2)).toBeNull();
+  });
+
+  test('curved parallel edges: hits each curve away from midpoint, misses empty chord, picks nearer', () => {
+    const p1 = quadAt('twin1', 0.25);
+    const p2 = quadAt('twin2', 0.25);
+    expect(lineAt(drawn, p1, 6)).toBe('twin1');
+    expect(lineAt(drawn, p2, 6)).toBe('twin2');
+    // Straight midpoint between c and d lies halfway between the two parallel arcs (> 6 px from both).
+    const chordMid = { x: (edgeOf('twin1').geometry.start.x + edgeOf('twin1').geometry.end.x) / 2, y: 438 };
+    expect(lineAt(drawn, chordMid, 6)).toBeNull();
+    // With a large reach covering both curves, the nearer one wins.
+    expect(lineAt(drawn, { x: p1.x, y: p1.y + 2 }, 50)).toBe('twin1');
+    expect(lineAt(drawn, { x: p2.x, y: p2.y - 2 }, 50)).toBe('twin2');
+  });
+
+  test('self-link loops: hits along each cubic arc away from its label, misses outside reach', () => {
+    const on0 = loopAt(0, 0.25);
+    const on1 = loopAt(1, 0.75);
+    expect(lineAt(drawn, on0, 6)).toBe('loop0');
+    expect(lineAt(drawn, on1, 6)).toBe('loop1');
+    expect(lineAt(drawn, { x: on1.x + 40, y: on1.y - 40 }, 6)).toBeNull();
+  });
+
+  test('hub spoke: hits along the spoke stroke; crossing lines pick the nearer or later-drawn', () => {
+    const spoke = edgeOf('hub-1').geometry;
+    const onSpoke = { x: spoke.start.x + (spoke.end.x - spoke.start.x) * 0.25, y: spoke.start.y + (spoke.end.y - spoke.start.y) * 0.25 };
+    expect(lineAt(drawn, onSpoke, 6)).toBe('hub-1');
+    const cross = drawnOf(boardOf({ w: [0, 200], e: [600, 200], n: [300, 0], s: [300, 400] }, { first: ['w', 'e'], second: ['n', 's'] }));
+    expect(lineAt(cross, { x: 400, y: 238 }, 6)).toBe('second'); // exact crossing: later drawn wins
+    expect(lineAt(cross, { x: 404, y: 238 }, 6)).toBe('first'); // 0 px from first, 4 px from second
+  });
+
+  test('line hidden beneath a card is not hit through empty space beside it, while visible parts and ends still hit', () => {
+    // Line runs horizontally at y = 38 from x = 200 to x = 600; cover card sits at x = 300..500, y = 36..112 (line 2 units inside its top edge).
+    const hidden = drawnOf(boardOf({ l: [0, 0], r: [600, 0], cover: [300, 36] }, { link: ['l', 'r'] }));
+    // Pressed 3 units above cover's top edge (5 units from the hidden stroke): null.
+    expect(lineAt(hidden, { x: 400, y: 33 }, 6)).toBeNull();
+    // Pressed where the same line comes out from under cover: hit.
+    expect(lineAt(hidden, { x: 298, y: 38 }, 6)).toBe('link');
+    expect(lineAt(hidden, { x: 502, y: 34 }, 6)).toBe('link');
+    // Pressed right beside the ends of the line (nearest point is on the card border): still hit.
+    expect(lineAt(hidden, { x: 200, y: 41 }, 6)).toBe('link');
+    expect(lineAt(hidden, { x: 600, y: 35 }, 6)).toBe('link');
   });
 });
 
