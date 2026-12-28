@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +42,33 @@ fn ask_where(window: &WebviewWindow, name: &str) -> Result<Option<PathBuf>, Stri
     let dialog = window.dialog().file().set_parent(window).set_file_name(name);
     let picked = dialog.add_filter(extension.to_uppercase(), &[extension]).blocking_save_file();
     picked.map(|path| path.into_path().map_err(|error| error.to_string())).transpose()
+}
+
+/// Path of `agent-access.json` beside the database (docs/architecture/agent-access.md#the-switch).
+pub struct AgentAccess(pub PathBuf);
+
+/// Whether `agent-access.json` allows reading: valid JSON with `"on": true`. Anything else is off.
+pub fn agent_access_on(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut text = Vec::new();
+    if file.take(65_536).read_to_end(&mut text).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&text)
+        .ok()
+        .is_some_and(|v| v.get("on").and_then(serde_json::Value::as_bool) == Some(true))
+}
+
+#[tauri::command(async)]
+pub fn read_agent_access(state: State<'_, AgentAccess>) -> bool {
+    agent_access_on(&state.0)
+}
+
+#[tauri::command(async)]
+pub fn set_agent_access(state: State<'_, AgentAccess>, on: bool) -> Result<bool, String> {
+    let bytes: &[u8] = if on { b"{\"on\":true}\n" } else { b"{\"on\":false}\n" };
+    write_whole(&state.0, bytes).map_err(|error| format!("Could not save this setting: {error}"))?;
+    Ok(on)
 }
 
 /// Write to a temporary name beside `path`, flush it to the disk, then rename it: a full disk or a crash
@@ -305,6 +332,22 @@ mod tests {
         }
         picked.replace(HashMap::new()); // a new pick, cancelled
         assert_eq!(picked.file("a.md"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn agent_access_reads_only_on_true_and_writes_whole() {
+        let dir = temp_dir("agent-access");
+        let path = dir.join("agent-access.json");
+        assert!(!agent_access_on(&path));
+        write_whole(&path, b"{\"on\":true}\n").unwrap();
+        assert!(agent_access_on(&path));
+        write_whole(&path, b"{\"on\":false}\n").unwrap();
+        assert!(!agent_access_on(&path));
+        for bad in ["not json", "{}", r#"{"on":1}"#, "true"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(!agent_access_on(&path), "{bad}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

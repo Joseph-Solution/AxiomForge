@@ -4,7 +4,7 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getEntity, NOT_FOUND, type EntityAnswer, type GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, getDisplayName, type JSONNode } from '../src/core/tiptap';
@@ -54,6 +54,7 @@ const ids = { named: '', drawn: '', three: '', sixty: '', outer: '', twice: '', 
 
 beforeAll(async () => {
   await app.init();
+  writeFileSync(join(dir, 'agent-access.json'), '{"on":true}\n');
   await note('beta', 'Beta', p('b1', 'Second'), p('b2', 'The linked block'));
   await note('gone', 'SECRET-TITLE', p('g1', 'SECRET-BODY'));
   await note('blank', undefined, p('k1', 'SECRET-LINE'));
@@ -311,7 +312,14 @@ describe('the reader program', () => {
     expect(await version()).toBe(before);
 
     const nowhere = startReader(join(dir, 'no-such-folder'));
-    expect(await nowhere.ask({ id: 'alpha' })).toBe('There is no notes database in this folder.');
+    expect(await nowhere.ask({ id: 'alpha' })).toBe('Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.');
     nowhere.stop();
+
+    const emptyDir = join(dir, 'empty-on');
+    mkdirSync(emptyDir);
+    writeFileSync(join(emptyDir, 'agent-access.json'), '{"on":true}\n');
+    const missing = startReader(emptyDir);
+    expect(await missing.ask({ id: 'alpha' })).toBe('There is no notes database in this folder.');
+    missing.stop();
   });
 });

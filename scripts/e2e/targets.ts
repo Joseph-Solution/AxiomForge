@@ -75,6 +75,7 @@ const ROOT = resolve(import.meta.dir, '../..');
 // so an absolute CARGO_TARGET_DIR (such as <repo>/src-tauri/target-e2e) builds and tests a copy
 // beside it (docs/guides/getting-started.md).
 export const DESKTOP_EXE = join(resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'src-tauri/target'), 'release/axiomforge.exe');
+export const READER_EXE = join(resolve(ROOT, process.env.CARGO_TARGET_DIR ?? 'src-tauri/target'), 'release/axiomforge-reader.exe');
 /** The release app's own page. Its window opens on `about:blank` first. */
 const DESKTOP_APP_URL = 'http://tauri.localhost/';
 

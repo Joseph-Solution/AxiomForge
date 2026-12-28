@@ -32,11 +32,11 @@ export const MENU_MARGIN = 8;
 const GAP = 4;
 
 /** Below the anchor, or above it when there is no room below; always inside the window, wherever the anchor is (a focused row scrolled out of view). */
-export function placeMenu(anchor: MenuAnchor, height: number, window: { width: number; height: number }): { left: number; top: number } {
+export function placeMenu(anchor: MenuAnchor, height: number, window: { width: number; height: number }, width = MENU_WIDTH): { left: number; top: number } {
   const inside = (place: number, size: number, room: number) => Math.max(MENU_MARGIN, Math.min(place, room - size - MENU_MARGIN));
   const below = anchor.bottom + GAP;
   const top = below + height + MENU_MARGIN <= window.height ? below : anchor.top - GAP - height;
-  return { left: inside(anchor.left, MENU_WIDTH, window.width), top: inside(top, height, window.height) };
+  return { left: inside(anchor.left, width, window.width), top: inside(top, height, window.height) };
 }
 
 /**

@@ -648,7 +648,7 @@ export async function writeRows(
       if (${remove}) { tx.objectStore('entities').delete(row.id); tx.objectStore('summaries').delete(row.id); continue; }
       tx.objectStore('entities').put(row);
       const { id, kind, title, createdAt, updatedAt, pinnedAt = null, plainText } = row;
-      tx.objectStore('summaries').put({ id, kind, title, firstLine: plainText.split('\\n')[0], createdAt, updatedAt, pinnedAt, folderId: row.folderId ?? null, deleted: false, inline: row.linkOrigin === 'inline' });
+      tx.objectStore('summaries').put({ id, kind, title, firstLine: plainText.split('\\n')[0], createdAt, updatedAt, pinnedAt, folderId: row.folderId ?? null, deleted: row.deletedAt != null, inline: row.linkOrigin === 'inline' });
     }
     for (const role of roles) ${remove} ? tx.objectStore('roles').delete(role.id) : tx.objectStore('roles').put(role);
     for (const p of placements) ${remove} ? tx.objectStore('placements').delete([p.viewId, p.entityId]) : tx.objectStore('placements').put(p);

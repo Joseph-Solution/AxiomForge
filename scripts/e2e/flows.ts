@@ -3,6 +3,7 @@
 // on every platform listed in `platforms`. Flows run in order on one fresh profile per platform,
 // and each makes its own notes, so they don't depend on each other's leftovers.
 
+import { agentSwitchFlows } from './flows/agentSwitch';
 import { contextMenusFlows } from './flows/contextMenus';
 import { desktopShellFlows } from './flows/desktopShell';
 import { durabilityAndEditorFlows } from './flows/durabilityAndEditor';
@@ -60,5 +61,6 @@ export const flows: Flow[] = [
   ...movedBlocksFlows,
   ...contextMenusFlows,
   ...oneTabFlows,
+  ...agentSwitchFlows,
   ...desktopShellFlows,
 ];

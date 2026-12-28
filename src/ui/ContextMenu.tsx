@@ -14,6 +14,7 @@ interface MenuFrameProps {
   /** Holds a search box instead of items, which gets the focus and has its own keys. */
   searching?: boolean;
   role?: 'menu' | 'dialog';
+  width?: number;
   /** Closed without a choice: a click elsewhere, a scroll, the focus gone. The focus stays where the user put it. */
   onClose: () => void;
   /** Esc: closed, and the focus goes back. */
@@ -23,18 +24,18 @@ interface MenuFrameProps {
   children: ReactNode;
 }
 
-export function MenuFrame({ label, anchor, near, searching = false, role = 'menu', onClose, onCancel, onKey, children }: MenuFrameProps) {
+export function MenuFrame({ label, anchor, near, searching = false, role = 'menu', width = MENU_WIDTH, onClose, onCancel, onKey, children }: MenuFrameProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
-    const { left, top } = placeMenu(anchor, menu.offsetHeight, { width: window.innerWidth, height: window.innerHeight });
+    const { left, top } = placeMenu(anchor, menu.offsetHeight, { width: window.innerWidth, height: window.innerHeight }, width);
     // Shown now, before the paint: a hidden button can't take the focus, which then stayed in the
     // editor, so the menu's keys went to the text.
     Object.assign(menu.style, { left: `${left}px`, top: `${top}px`, visibility: 'visible' });
     (menu.querySelector<HTMLElement>(searching ? 'input' : 'button:not(:disabled)') ?? menu).focus();
-  }, [anchor, searching]);
+  }, [anchor, searching, width]);
 
   useEffect(() => {
     // By its place, not by the event: one that was still on its way when the menu opened moves nothing.
@@ -100,7 +101,7 @@ export function MenuFrame({ label, anchor, near, searching = false, role = 'menu
       tabIndex={-1} // a click beside its items leaves the focus in it
       // Ctrl+Z here never undoes a change of the graph behind it (docs/architecture/undo.md).
       data-undo="menu"
-      style={{ width: MENU_WIDTH, visibility: 'hidden' }}
+      style={{ width, visibility: 'hidden' }}
       onKeyDown={onKeyDown}
       onMouseDown={searching ? (event) => { if (!(event.target instanceof HTMLInputElement)) event.preventDefault(); } : undefined}
       onContextMenu={(event) => event.preventDefault()} // never the system's menu over it

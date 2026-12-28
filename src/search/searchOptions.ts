@@ -1,6 +1,7 @@
 // What the list is searched for, as the user sets it (docs/architecture/list.md#search). Pure.
 
 import type { DateRange, ListSummariesFilter } from '../store/interface';
+import { agentCodeOf } from './agentCode';
 
 export interface SearchOptions {
   text: string;
@@ -38,7 +39,8 @@ export function dateRange({ dateBy, from, to }: SearchOptions): DateRange | null
 export const hasOptions = (options: SearchOptions) => options.pattern || options.searchIn !== 'both' || dateRange(options) !== null;
 
 /** Whether it leaves anything out. */
-export const isSearch = (options: SearchOptions) => (options.pattern ? options.text : options.text.trim()) !== '' || dateRange(options) !== null;
+export const isSearch = (options: SearchOptions) =>
+  (options.pattern ? options.text : agentCodeOf(options) ? '' : options.text.trim()) !== '' || dateRange(options) !== null;
 
 /** Without what could hide a note just made. Where to search and how stay chosen. */
 export const clearedFor = (options: SearchOptions): SearchOptions => ({ ...options, text: '', from: '', to: '' });
@@ -47,7 +49,9 @@ export const clearedFor = (options: SearchOptions): SearchOptions => ({ ...optio
 export function storeFilter(options: SearchOptions): ListSummariesFilter {
   const dates = dateRange(options);
   return {
-    ...(options.pattern || !options.text.trim() ? {} : { search: options.text, ...(options.searchIn === 'both' ? {} : { searchIn: options.searchIn }) }),
+    ...(options.pattern || !options.text.trim() || agentCodeOf(options)
+      ? {}
+      : { search: options.text, ...(options.searchIn === 'both' ? {} : { searchIn: options.searchIn }) }),
     ...(dates ? { dates } : {}),
   };
 }

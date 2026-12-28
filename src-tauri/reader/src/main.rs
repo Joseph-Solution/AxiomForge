@@ -10,7 +10,7 @@ mod protocol;
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -30,8 +30,21 @@ const TIME_LIMIT: Duration = Duration::from_secs(2);
 const MAX_LINE: usize = 64 << 10;
 /// What an answer's text may take of a line of 100 KB, as it is written there; the rest is the envelope.
 const MAX_ANSWER: usize = 98_000;
+const ACCESS_FILE: &str = "agent-access.json";
+const MAX_ACCESS: u64 = 65_536;
+const SWITCHED_OFF: &str = "Reading by AI agents is switched off. The user can switch it on in AxiomForge, under AI agents.";
 const FAILED: &str = "The reader could not answer this request.";
 const TOO_SLOW: &str = "This note or relation is too large to be read in time: the reader stops a call after two seconds.";
+
+/// Whether `agent-access.json` allows reading: valid JSON with `"on": true`. Anything else is off.
+fn access_on(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut text = Vec::new();
+    if file.take(MAX_ACCESS).read_to_end(&mut text).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<Value>(&text).ok().is_some_and(|v| v.get("on").and_then(Value::as_bool) == Some(true))
+}
 
 /// The store of the call being answered.
 type Current = Rc<RefCell<Option<ReadStore>>>;
@@ -87,6 +100,14 @@ impl Reader {
 
     /// One tool call: the answer as JSON, or a sentence saying why there is none.
     fn call(&mut self, tool: &str, request: &str) -> Result<String, String> {
+        self.call_with(tool, request, || {})
+    }
+
+    fn call_with(&mut self, tool: &str, request: &str, before_send: impl FnOnce()) -> Result<String, String> {
+        let access = self.database.with_file_name(ACCESS_FILE);
+        if !access_on(&access) {
+            return Err(SWITCHED_OFF.into());
+        }
         let deadline = Instant::now() + self.time;
         let mut store = ReadStore::open(&self.database).map_err(|refused| refused.to_string())?;
         store.stop_at(deadline);
@@ -107,6 +128,10 @@ impl Reader {
                 // The connection, and its read transaction, live for one call.
                 engine.current.replace(None);
                 self.engine = Some(engine);
+                before_send();
+                if !access_on(&access) {
+                    return Err(SWITCHED_OFF.into());
+                }
                 return Ok(answer);
             }
         }
@@ -162,10 +187,38 @@ mod tests {
 
     fn database(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("axiomforge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("axiomforge.sqlite");
         drop(axiomforge_store::Store::open(path.to_str().unwrap()).unwrap());
+        std::fs::write(dir.join(ACCESS_FILE), r#"{"on":true}"#).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn the_switch_is_checked_before_and_after_every_call() {
+        let (dir, path) = database("switch");
+        let access = dir.join(ACCESS_FILE);
+        let mut reader = Reader::new(dir.join("none.sqlite"), BUNDLE, TIME_LIMIT);
+        // Missing, unreadable (a folder), wrong type or false: refused before even opening the database.
+        std::fs::remove_file(&access).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        std::fs::create_dir(&access).unwrap();
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()));
+        std::fs::remove_dir(&access).unwrap();
+        for off in ["", "not json", "true", "[]", "{}", r#"{"on":false}"#, r#"{"on":1}"#, r#"{"on":"true"}"#] {
+            std::fs::write(&access, off).unwrap();
+            assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(SWITCHED_OFF.into()), "{off}");
+        }
+        // On, then switched off while a call is running: nothing that was read goes out.
+        reader.database = path;
+        std::fs::write(&access, r#"{"on":true}"#).unwrap();
+        assert!(reader.call("get_entity", r#"{"id":"x"}"#).is_ok());
+        let stopped = reader.call_with("get_entity", r#"{"id":"x"}"#, || {
+            std::fs::write(&access, r#"{"on":false}"#).unwrap();
+        });
+        assert_eq!(stopped, Err(SWITCHED_OFF.into()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

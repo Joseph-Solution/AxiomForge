@@ -170,7 +170,8 @@ export const startupAndTransferFlows: Flow[] = [
         await page.waitFor(`[...document.querySelectorAll('.footer-button')].some((b) => b.textContent === 'Import…' && !b.disabled)`, 'the open store');
         const footer = await page.evaluate<number[]>(`[...document.querySelectorAll('.footer-button')].map((b) => Math.round(b.getBoundingClientRect().right))`);
         const pane = await page.evaluate<number>(`Math.round(document.querySelector('.list-pane').getBoundingClientRect().right)`);
-        expect(footer.length === 4 && footer.every((right) => right <= pane), `the footer buttons end at ${footer.join(', ')}, the pane at ${pane}`);
+        const expectedButtons = target.platform === 'desktop' ? 5 : 4;
+        expect(footer.length === expectedButtons && footer.every((right) => right <= pane), `the footer buttons end at ${footer.join(', ')}, the pane at ${pane}`);
         if (target.folderPick) {
           await chooseFolder(target, null);
           await sleep(SAVE_MS);
