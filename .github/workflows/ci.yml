@@ -85,7 +85,7 @@ jobs:
       - run: bun scripts/build-reader.ts
       - run: cargo test -p axiomforge-reader
         working-directory: src-tauri
-      - run: cargo test -p axiomforge-store --lib read::
+      - run: 'cargo test -p axiomforge-store --lib read::'
         working-directory: src-tauri
       - run: bun test tests/agent-reader.test.ts
 
