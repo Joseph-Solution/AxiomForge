@@ -4,7 +4,7 @@
 // plainText may still hold such a name, so names that come from the text are derived again.
 
 import { extractChips, rewriteChips, type ChipRef } from '../core/tiptap';
-import type { Entity } from '../core/types';
+import type { Entity, EntityKind } from '../core/types';
 import type { BackendReader, EntityRow, StorageBackend } from './backend';
 import { GraphStore } from './graphStore';
 import { GraphTx } from './graphTx';
@@ -15,8 +15,23 @@ import { SqliteBackend, type SqliteTransport } from './tauriSqliteStore';
 
 export const IN_THE_TRASH = 'in the Trash';
 
+export interface RankedSearchQuery {
+  terms: readonly string[];
+  phrase?: string;
+  kind?: EntityKind;
+  limit: number;
+}
+
+export interface RankedSearchResult {
+  ids: string[];
+  sizes: number[];
+  idfs: number[];
+  more: boolean;
+}
+
 export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations' | 'listViews' | 'getBoard'> & {
   getEntities(ids: readonly string[]): Promise<Array<Entity | null>>;
+  searchRanked(query: RankedSearchQuery): Promise<RankedSearchResult>;
 };
 
 const trashed = (row: { deletedAt?: number | null } | null | undefined) => row?.deletedAt != null;
@@ -104,6 +119,11 @@ export function visibleStore(transport: SqliteTransport): ReadingStore {
             result: (await visibleReader(reader).getEntities(ids)).map((row) => (row ? toEntity(row) : null)),
             writes: null,
           })),
+    searchRanked: async (query) => {
+      const reply = await transport.call({ op: 'searchRanked', ...query });
+      if (!reply.ok) throw new Error(`SQLite store: ${'error' in reply ? reply.error : 'unexpected conflict'}`);
+      return reply.data as RankedSearchResult;
+    },
     listViews: () => store.listViews(),
     getBoard: (id) => store.getBoard(id),
   };
