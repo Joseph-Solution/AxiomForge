@@ -42,6 +42,43 @@ async function once(count: number, args: GetEntityRequest) {
   expect(await child.exited).toBe(0);
   return lines;
 }
+/** A reader that is never out of work, however fast it is: each answer asks for the next, until `finish`. */
+function kept(args: GetEntityRequest) {
+  const child = Bun.spawn([readerProgram, dir], { stdin: 'pipe', stdout: 'pipe' });
+  const counts = { sent: 0, answered: 0, errors: 0 };
+  let going = true;
+  const send = (count: number) => {
+    counts.sent += count;
+    child.stdin.write(requests(count, args));
+    Promise.resolve(child.stdin.flush()).catch(() => {}); // the one killed leaves a broken pipe behind
+  };
+  const first = Promise.withResolvers<void>();
+  const done = (async () => {
+    let rest = '';
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop()!;
+      for (const line of lines) {
+        counts.answered++;
+        if (JSON.parse(line).result.isError) counts.errors++;
+        first.resolve();
+        if (going) send(1);
+        else if (counts.answered === counts.sent) child.stdin.end();
+      }
+    }
+  })();
+  send(100);
+  const stop = () => {
+    going = false;
+    child.kill();
+  };
+  const finish = async () => {
+    going = false;
+    await done;
+    return child.exited;
+  };
+  return { counts, first: first.promise, stop, finish };
+}
 const answerOf = (line: string) => JSON.parse(JSON.parse(line).result.content[0].text) as EntityAnswer & { lastEdit?: string; error?: string };
 
 const dir = tempDatabaseDir();
@@ -109,7 +146,8 @@ describe('the reader program as a server', () => {
     expect(answerOf(nested).text).toStartWith('> > > ');
     expect([JSON.parse(abyss).result.isError, answerOf(beta).name]).toEqual([true, 'Beta']);
   }, 30_000);
-  test('three at once while the app saves: one killed disturbs nobody, and no save waits', async () => {
+
+  test('several at once while the app saves: one killed disturbs nobody, and no save waits', async () => {
     const body = (version: number) => docOf(...Array.from({ length: 40 }, (_, i) => p(`s${i}`, `line ${version} `, chip('beta'))));
     await app.createNote({ id: 'shared', title: 'Shared' });
     // The time each save spends in the store, which is what a reader could hold up. The calls are
@@ -134,21 +172,17 @@ describe('the reader program as a server', () => {
       return { median: times[20], worst: times[39] };
     };
     const alone = await timed();
-    const count = 800;
-    const readers = [piped(), piped(), piped()];
-    for (const { child } of readers) {
-      child.stdin.write(requests(count, { id: 'shared' }));
-      // The one killed below leaves a broken pipe behind.
-      Promise.resolve(child.stdin.end()).catch(() => {});
-    }
-    await Bun.sleep(100);
-    readers[0].child.kill();
+    // Four start, one is killed, and three read all the while the saves are measured.
+    const readers = Array.from({ length: 4 }, () => kept({ id: 'shared' }));
+    await Promise.all(readers.map(({ first }) => first));
+    const [killed, ...living] = readers;
+    killed.stop();
+    const before = living.map(({ counts }) => counts.answered);
     const beside = await timed();
     transport.call = call;
-    expect([readers[1].child.exitCode, readers[2].child.exitCode]).toEqual([null, null]); // they were still at it
-    for (const { child, output } of readers.slice(1)) {
-      const answers = (await output).trim().split('\n').map((line) => JSON.parse(line));
-      expect([await child.exited, answers.length, answers.filter((answer) => answer.result.isError).length]).toEqual([0, count, 0]);
+    for (const [i, { counts, finish }] of living.entries()) {
+      expect(counts.answered).toBeGreaterThan(before[i]); // they were at it meanwhile
+      expect([await finish(), counts.answered, counts.errors]).toEqual([0, counts.sent, 0]);
     }
     const ms = ({ median, worst }: typeof alone) => `${median.toFixed(1)} ms median, ${worst.toFixed(1)} ms worst`;
     console.log(`a save alone: ${ms(alone)}; beside the readers: ${ms(beside)}`);
@@ -177,25 +211,38 @@ describe('the reader program as a server', () => {
     for (const id of long) await note(id, '名'.repeat(600));
     await note('wide', 'Wide', p('w', '\\'.repeat(20_000)));
     const roles = ['wide', ...long].map((targetId, i) => ({ targetId, roleName: `r${i}` }));
-    for (let i = 0; i < 30; i++) await app.createRelation({ title: '题'.repeat(600), roles });
-    const [line] = await once(1, { id: 'wide' });
-    expect(Buffer.byteLength(line)).toBeLessThan(100_000);
-    const first = answerOf(line);
+    const created: string[] = [];
+    for (let i = 0; i < 30; i++) created.push((await app.createRelation({ title: '题'.repeat(600), roles })).id);
+    const page = async (request: GetEntityRequest) => {
+      const [line] = await once(1, request);
+      expect(Buffer.byteLength(line)).toBeLessThan(100_000);
+      return answerOf(line);
+    };
+    const first = await page({ id: 'wide' });
     expect([first.relations![0].name, first.relations!.length < 30]).toEqual([`${'题'.repeat(500)}…`, true]);
 
     let text = first.text!;
     for (let next = first.next; next; ) {
-      const page = answerOf((await once(1, next))[0]);
-      text += page.text;
-      next = page.next;
+      const found = await page(next);
+      text += found.text;
+      next = found.next;
     }
     expect(text).toBe(`${'\\'.repeat(40_000)} ^w`);
     const relations = [...first.relations!];
     for (let more = first.moreRelations; more; ) {
-      const page = answerOf((await once(1, more.next))[0]);
-      relations.push(...page.relations!);
-      more = page.moreRelations;
+      const found = await page(more.next);
+      relations.push(...found.relations!);
+      more = found.moreRelations;
     }
-    expect(new Set(relations.map(({ id }) => id)).size).toBe(30);
+    expect(relations.map(({ id }) => id).sort()).toEqual(created.sort());
+
+    const members = [...relations[0].members];
+    expect(relations[0].moreMembers).toBeDefined();
+    for (let more = relations[0].moreMembers; more; ) {
+      const found = await page(more.next);
+      members.push(...found.members!);
+      more = found.moreMembers;
+    }
+    expect(members.map(({ role }) => role)).toEqual(roles.map(({ roleName }) => roleName));
   });
 });

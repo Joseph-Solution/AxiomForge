@@ -383,6 +383,22 @@ export function describeStoreContract(harness: StoreHarness): void {
         expect((await store.listEntities()).map((e) => e.id)).toEqual([id]);
       });
 
+      test('deleteEntity with slots refuses a relation that has another number of them', async () => {
+        const store = await newStore();
+        const [a, b, c] = [await addEntity(store, 'a'), await addEntity(store, 'b'), await addEntity(store, 'c')];
+        const link = await store.createRelation({ roles: [{ targetId: a, roleName: 'source' }, { targetId: b, roleName: 'target' }] });
+        const hub = await store.createRelation({ roles: [a, b, c].map((targetId) => ({ targetId, roleName: 'member' })) });
+
+        await expect(store.deleteEntity(hub.id, { slots: 2 })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(hub.id))!.deletedAt).toBeNull();
+        await store.deleteEntity(link.id, { expect: 'active', slots: 2 });
+        const deleted = (await store.getEntity(link.id))!;
+        expect(deleted.deletedAt).toBeNumber();
+        // Already deleted: requiring active refuses instead of succeeding silently.
+        await expect(store.deleteEntity(link.id, { expect: 'active', slots: 2 })).rejects.toBeInstanceOf(StateChangedError);
+        expect((await store.getEntity(link.id))!.updatedAt).toBe(deleted.updatedAt);
+      });
+
       test('changing an entity kind is rejected', async () => {
         const store = await newStore();
         const id = await addEntity(store, 'Block');
@@ -3783,6 +3799,107 @@ export function describeStoreContract(harness: StoreHarness): void {
         // Removed by hand, the same slot leaves an empty relation that goes (the lifecycle rule).
         await store.unlinkRole('slot-1');
         expect((await store.getEntity(rel.id))!.deletedAt).not.toBeNull();
+      });
+
+      // A card dropped on a hub (decision #156).
+      describe('a member added once (`keepExisting`)', () => {
+        const slots = async (store: IGraphStore, id: string) => (await store.getRelationRoles(id)).map((r) => `${r.targetId}${r.targetBlockId ? '#' : ''}:${r.roleName}`);
+
+        test('a slot for the whole note, under any role, is given back and nothing is written', async () => {
+          const store = await newStore();
+          const [a, b] = [await addEntity(store, 'A'), await addEntity(store, 'B')];
+          const rel = await store.createRelation({});
+          const first = await store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true });
+          const other = await store.linkRole({ relationId: rel.id, targetId: b, roleName: 'evidence' });
+          await settle();
+          const before = graphOf(await store.exportGraph());
+          const events: unknown[] = [];
+          store.subscribe((ids) => events.push(ids));
+          for (const [targetId, slot] of [[a, first], [b, other]] as const) {
+            expect(await store.linkRole({ relationId: rel.id, targetId, roleName: 'member', keepExisting: true })).toEqual(slot);
+          }
+          await settle();
+          expect(graphOf(await store.exportGraph())).toEqual(before);
+          expect(events).toEqual([]);
+          // Without the option it is added again, as before; with two, the first is given back.
+          await store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member' });
+          expect((await store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true })).id).toBe(first.id);
+          expect(await slots(store, rel.id)).toEqual([`${a}:member`, `${b}:evidence`, `${a}:member`]);
+        });
+
+        test('a slot for a block of the note doesn’t count', async () => {
+          const store = await newStore();
+          const a = await addEntity(store, 'A');
+          const rel = await store.createRelation({});
+          await store.linkRole({ relationId: rel.id, targetId: a, targetBlockId: 'blk', roleName: 'cause' });
+          await store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true });
+          expect(await slots(store, rel.id)).toEqual([`${a}#:cause`, `${a}:member`]);
+        });
+
+        test('a note or a relation in the Trash is refused, also where the slot is there', async () => {
+          const store = await newStore();
+          const [a, b] = [await addEntity(store, 'A'), await addEntity(store, 'B')];
+          const rel = await store.createRelation({ title: 'R' });
+          await store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member' });
+          await store.linkRole({ relationId: rel.id, targetId: b, roleName: 'member' });
+          const add = () => store.linkRole({ relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true });
+          await store.deleteEntity(a);
+          await expect(add()).rejects.toThrow(/Changed since/);
+          await store.restoreEntity(a);
+          await store.deleteEntity(rel.id);
+          await expect(add()).rejects.toThrow(/Changed since/);
+        });
+
+        test('asked twice at once, from two windows, it makes one slot', async () => {
+          const profile = harness.newProfile();
+          const [here, elsewhere] = [profile.open(), profile.open()];
+          await here.init();
+          await elsewhere.init();
+          const a = await addEntity(here, 'A');
+          const rel = await here.createRelation({ title: 'R' });
+          const add = (store: IGraphStore, id: string) => store.linkRole({ id, relationId: rel.id, targetId: a, roleName: 'member', keepExisting: true });
+          const [one, two] = await Promise.all([add(here, 's1'), add(elsewhere, 's2')]);
+          expect(one.id).toBe(two.id);
+          expect((await here.getRelationRoles(rel.id)).length).toBe(1);
+          here.close();
+          elsewhere.close();
+        });
+
+        test('the addition undone and redone refuses a slot that was renamed or points elsewhere, and follows the Trash', async () => {
+          const changes = {
+            'the role renamed': (store: IGraphStore) => store.patchRole('s', { roleName: 'cause' }),
+            'another note in the slot': (store: IGraphStore, other: string) => store.swapMember('s', { targetId: other, targetBlockId: null }),
+            'a block in the slot': (store: IGraphStore) => store.patchRole('s', { targetBlockId: 'blk' }),
+            'an empty block in the slot, which is none': (store: IGraphStore) => store.patchRole('s', { targetBlockId: '' }),
+            'the note in the Trash': (store: IGraphStore, _: string, a: string) => store.deleteEntity(a),
+            'the note deleted for good': async (store: IGraphStore, _: string, a: string) => {
+              await store.deleteEntity(a);
+              await store.purgeEntities([a]);
+            },
+          };
+          const results: Record<string, string> = {};
+          for (const [what, change] of Object.entries(changes)) {
+            const store = await newStore();
+            const [a, other] = [await addEntity(store, 'A'), await addEntity(store, 'Other')];
+            const rel = await store.createRelation({ title: 'R' });
+            const slot = { id: 's', relationId: rel.id, targetId: a, roleName: 'member' };
+            const history = new UndoHistory();
+            const done = store.linkRole({ ...slot, keepExisting: true });
+            history.record(addedMemberStep(store, slot, 'A', null), done);
+            await done;
+            await change(store, other, a);
+            const undone = (await history.undo()).kind;
+            results[what] = undone === 'done' ? `done, then ${(await history.redo()).kind}` : undone;
+          }
+          expect(results).toEqual({
+            'the role renamed': 'refused',
+            'another note in the slot': 'refused',
+            'a block in the slot': 'refused',
+            'an empty block in the slot, which is none': 'done, then done',
+            'the note in the Trash': 'done, then refused',
+            'the note deleted for good': 'refused',
+          });
+        });
       });
 
       // "+ Add node" with Create makes a note and its slot: whatever stops one stops the other (decision #120).

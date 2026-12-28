@@ -32,25 +32,25 @@ const MIDDLE = at(100, 40);
 // On the large board, partly under its source and painted before it there.
 const BESIDE = { id: 'e2e-g103-beside', name: 'F103 Beside', pos: { x: TWO.at.x + 130, y: TWO.at.y + 30 } };
 
-const rectOf = (page: Page, selector: string) =>
+export const rectOf = (page: Page, selector: string) =>
   page.evaluate<Box>(`(({ left, top, width, height }) => ({ x: left, y: top, w: width, h: height }))(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
-const centre = ({ x, y, w, h }: Box): Point => ({ x: x + w / 2, y: y + h / 2 });
+export const centre = ({ x, y, w, h }: Box): Point => ({ x: x + w / 2, y: y + h / 2 });
 const handle = (name: string) => `${node(name)} .node-link`;
 const cardMiddle = async (page: Page, name: string) => centre(await rectOf(page, node(name)));
 
 const links = (page: Page) => page.count('.canvas-edges path.edge');
 const linksAre = (page: Page, n: number, what: string) => eventually(() => links(page), (now) => now === n, (now) => `${what}: ${now} lines, not ${n}`);
 const lineShown = (page: Page) => page.evaluate<boolean>(`!!document.querySelector('.link-layer line')`);
-const marked = (page: Page) => page.evaluate<string | null>(`document.querySelector('.link-mark')?.dataset.target ?? null`);
+export const marked = (page: Page) => page.evaluate<string | null>(`document.querySelector('.link-mark')?.dataset.target ?? null`);
 const chooser = (page: Page) => page.evaluate<boolean>(`!!document.querySelector('.link-picker')`);
-const inspected = (page: Page) => page.evaluate<string>(`document.querySelector('.inspector-editor .title-input')?.getAttribute('placeholder') ?? ''`);
+export const inspected = (page: Page) => page.evaluate<string>(`document.querySelector('.inspector-editor .title-input')?.getAttribute('placeholder') ?? ''`);
 const linked = (page: Page, from: string, to: string, what: string) => eventually(() => inspected(page), (name) => name === `${from} → ${to}`, (name) => `${what}: the Inspector names "${name}", not ${from} → ${to}`);
 const selectionSays = (page: Page) => page.evaluate<string>(`document.querySelector('.inspector-pane [role="status"]').textContent`);
 /** Every card's place and size, as styled. */
-const layout = (page: Page) => page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('.board-node')].map((n) => n.getAttribute('aria-label') + n.style.cssText).sort())`);
+export const layout = (page: Page) => page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('.board-node')].map((n) => n.getAttribute('aria-label') + n.style.cssText).sort())`);
 
 /** The middle of a card's handle, with the pointer on the card, checked to be what is there. */
-async function handleAt(page: Page, name: string): Promise<Point> {
+export async function handleAt(page: Page, name: string): Promise<Point> {
   const card = await rectOf(page, node(name));
   await page.mouse('mouseMoved', { x: card.x + card.w / 2, y: card.y + Math.min(6, card.h / 3) }, { button: 'none' });
   const spot = centre(await rectOf(page, handle(name)));
@@ -58,10 +58,10 @@ async function handleAt(page: Page, name: string): Promise<Point> {
   expect(hit === name, `a press on the handle of ${name} would land on ${hit}`);
   return spot;
 }
-const move = (page: Page, to: Point, extra: object = {}) => page.mouse('mouseMoved', to, { buttons: 1, ...extra });
-const up = (page: Page, to: Point, extra: object = {}) => page.mouse('mouseReleased', to, { buttons: 0, ...extra });
+export const move = (page: Page, to: Point, extra: object = {}) => page.mouse('mouseMoved', to, { buttons: 1, ...extra });
+export const up = (page: Page, to: Point, extra: object = {}) => page.mouse('mouseReleased', to, { buttons: 0, ...extra });
 /** Presses the handle of `from` and takes it to `to`, the button still down, the line there to be seen. */
-async function pull(page: Page, from: string, to: Point, extra: object = {}): Promise<void> {
+export async function pull(page: Page, from: string, to: Point, extra: object = {}): Promise<void> {
   const spot = await handleAt(page, from);
   await page.mouse('mousePressed', spot, { buttons: 1, ...extra });
   await move(page, { x: (spot.x + to.x) / 2, y: (spot.y + to.y) / 2 }, extra);
@@ -79,7 +79,7 @@ async function drag(page: Page, from: string, to: string, extra: object = {}): P
  * Waits until a write asked for now has landed. The store writes in turn, so whatever a gesture before this asked for
  * has landed too. A note is pinned and the pin undone: no step is left behind, though nothing can be redone after.
  */
-async function settled(page: Page): Promise<void> {
+export async function settled(page: Page): Promise<void> {
   const label = await page.evaluate<string>(`document.querySelector('.entity-list [aria-label^="Pin "]').getAttribute('aria-label')`);
   const pin = `[...document.querySelectorAll('.entity-list [aria-label^="Pin "]')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(label)})`;
   await page.evaluate(`${pin}.click()`);
@@ -251,7 +251,7 @@ async function doesNothing({ page }: Target): Promise<void> {
   const own = await cardMiddle(page, A);
   const dot = centre(await rectOf(page, '.edge-label button'));
   const list = centre(await rectOf(page, '.entity-list'));
-  for (const [what, to] of [['on the card itself', own], ['on a hub', await cardMiddle(page, HUB)], ['on a line', dot], ['on the empty board', bare], ['outside the board', list], ['outside the window', { x: -20, y: -20 }]] as const) {
+  for (const [what, to] of [['on the card itself', own], ['on a line', dot], ['on the empty board', bare], ['outside the board', list], ['outside the window', { x: -20, y: -20 }]] as const) {
     await nothing(page, `let go ${what}`, async () => {
       await pull(page, A, to);
       expect((await marked(page)) === null, `${what}: something is marked`);
