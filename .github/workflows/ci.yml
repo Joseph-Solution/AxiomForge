@@ -62,6 +62,33 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
 
+  # The reader for AI agents is built for macOS too, where the app itself is not verified.
+  reader-macos:
+    name: Reader on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          # A failed run still warms the cache, so one failure doesn't make every next run cold.
+          cache-on-failure: true
+      - run: bun install --frozen-lockfile
+      # What the reader embeds when it compiles.
+      - run: bun scripts/build-reader.ts
+      - run: cargo test -p axiomforge-reader
+        working-directory: src-tauri
+      - run: 'cargo test -p axiomforge-store --lib read::'
+        working-directory: src-tauri
+      - run: bun test tests/agent-reader.test.ts
+
   e2e:
     name: End to end (browser and desktop)
     runs-on: windows-latest

@@ -1,5 +1,7 @@
 // Loads the Rust SQLite crate (src-tauri/store) through bun:ffi, so the store contract runs on the
-// same Rust code the Tauri app uses. Builds the crate first; needs Rust (see getting-started).
+// same Rust code the Tauri app uses. Builds the crate first; needs Rust (see getting-started). The same
+// step builds the agents' reader: built apart, its dependencies would compile the store a second time,
+// into a DLL that can't replace the one this process has loaded.
 
 import { afterAll } from 'bun:test';
 import { CString, dlopen, FFIType, suffix, type Pointer } from 'bun:ffi';
@@ -12,15 +14,16 @@ const workspace = resolve(import.meta.dir, '../src-tauri');
 // Its own target folder: the build never waits on (or locks a DLL for) `bun tauri dev`'s build.
 const targetDir = join(workspace, 'target', 'bun-ffi');
 
+export const readerProgram = join(targetDir, 'debug', process.platform === 'win32' ? 'axiomforge-reader.exe' : 'axiomforge-reader');
+
+function run(cmd: string[], cwd: string, input = '') {
+  const done = Bun.spawnSync(cmd, { cwd, stdin: Buffer.from(input), stdout: 'pipe', stderr: 'pipe' });
+  if (done.exitCode !== 0) throw new Error(`${cmd.join(' ')} failed:\n${done.stderr}`);
+}
+
 function buildCrate(): string {
-  const build = Bun.spawnSync(['cargo', 'build', '--quiet', '-p', 'axiomforge-store', '--target-dir', targetDir], {
-    cwd: workspace,
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  if (build.exitCode !== 0) {
-    throw new Error(`cargo build of src-tauri/store failed:\n${build.stderr.toString()}`);
-  }
+  run(['bun', 'scripts/build-reader.ts'], resolve(workspace, '..')); // the program embeds it
+  run(['cargo', 'build', '--quiet', '-p', 'axiomforge-store', '-p', 'axiomforge-reader', '--target-dir', targetDir], workspace);
   const file = process.platform === 'win32' ? `axiomforge_store.${suffix}` : `libaxiomforge_store.${suffix}`;
   return join(targetDir, 'debug', file);
 }
@@ -60,6 +63,14 @@ export function openRustDatabase(path: string): SqliteTransport {
     },
     close,
   };
+}
+
+/** Runs one statement in a process of its own: a second SQLite in this one would, on macOS and Linux,
+ * drop the Rust store's file locks when it closes. */
+export function runSql(path: string, sql: string, ...values: string[]) {
+  // Through standard input: a command line can't hold a large body.
+  const script = "import { Database } from 'bun:sqlite'; const [path, sql, values] = await Bun.stdin.json(); new Database(path).run(sql, values);";
+  run([process.execPath, '-e', script], workspace, JSON.stringify([path, sql, values]));
 }
 
 /**

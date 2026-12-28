@@ -39,6 +39,18 @@
           { "object": "globalThis", "property": "__TAURI_INTERNALS__", "message": "Only src/store and src/platform/files.ts call Rust." }
         ]
       }
+    },
+    {
+      // visibleStore only reads, for the agents' reader: no one else gets it.
+      "files": ["src/agent/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [
+            { "group": ["dexie", "dexie/*", "@tauri-apps/*"], "message": "The reader only reads, through visibleStore." },
+            { "group": ["**/store/**", "!**/store/interface", "!**/store/visibleStore"], "message": "Import from src/store/interface or src/store/visibleStore." }
+          ]
+        }]
+      }
     }
   ]
 }

@@ -149,7 +149,7 @@ function lineMarkers({ tokens, env }: { tokens: Token[]; env: object }): void {
     }
     const id = (env as ReadEnv).linked && blockIdAtEnd(token.content);
     if (!id) return;
-    token.meta = { blockId: id.blockId, raw: token.content };
+    token.meta = { blockId: id.blockId, raw: token.content, task: !!task };
     token.content = token.content.slice(0, id.start);
   });
 }
@@ -252,7 +252,8 @@ class Builder {
   private textBlock(opening: Token, token: Token, siblings: JSONNode[]): void {
     const id = token.meta?.blockId as string | undefined;
     const before = siblings.at(-1);
-    if (id && !token.content && opening.type === 'paragraph_open') {
+    // An empty task's id is its own: there is no block above it to name.
+    if (id && !token.content && opening.type === 'paragraph_open' && !token.meta!.task) {
       // `^id` on a line of its own names the block above it.
       if (before) this.result.blockIds.set(id, before);
       else siblings.push(paragraph([{ type: 'text', text: String(token.meta!.raw) }]));
