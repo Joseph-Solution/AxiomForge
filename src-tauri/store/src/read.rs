@@ -106,7 +106,7 @@ impl ReadStore {
     pub fn handle(&self, request: &str) -> String {
         let answer = serde_json::from_str::<ReadRequest>(request).ok().and_then(|request| {
             let version = data_version(&self.conn).ok()?;
-            let data = read_request(&self.conn, request.into()).ok()?;
+            let data = read_request(&self.conn, request.into(), false).ok()?;
             Some(format!(r#"{{"ok":true,"version":{version},"data":{data}}}"#))
         });
         answer.unwrap_or_else(|| json!({ "ok": false, "error": ReadError::Unreadable.to_string() }).to_string())

@@ -3,10 +3,11 @@
 
 import { buildBoard, nodeCenter } from '../canvas/board';
 import { loadBoardData } from '../canvas/boardData';
+import { getDisplayName } from '../core/tiptap';
 import type { Entity } from '../core/types';
 import { relationName } from '../inspector/connections';
 import type { ReadingStore } from '../store/visibleStore';
-import { member, type GetEntityRequest, type Member } from './getEntity';
+import { member, type Member } from './getEntity';
 
 export const BOARD_LIMITS = { cards: 200, relations: 200, members: 20 };
 
@@ -30,8 +31,7 @@ export interface BoardRelationAnswer {
   x?: number;
   y?: number;
   members: Member[];
-  notOnBoard?: number;
-  moreMembers?: { count: number; next: GetEntityRequest };
+  otherMembers?: number;
 }
 
 export interface WhiteboardAnswer {
@@ -49,12 +49,11 @@ export interface WhiteboardListAnswer {
 
 export const BOARD_NOT_FOUND = { error: 'There is no whiteboard with that id.' };
 
-const whole = (n: number) => Math.round(n) || 0;
 const middleOf = (node: Parameters<typeof nodeCenter>[0]) => {
   const { x, y } = nodeCenter(node);
-  return { x: whole(x), y: whole(y) };
+  return { x: Math.round(x) || 0, y: Math.round(y) || 0 };
 };
-const readingOrder = (a: CardAnswer, b: CardAnswer) =>
+const readingOrder = (a: Pick<CardAnswer, 'id' | 'x' | 'y'>, b: typeof a) =>
   a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** One request at any size: reads once from the store, then cuts to `halvings`. */
@@ -76,44 +75,38 @@ export async function readWhiteboard(
   const hubs = new Map(board.nodes.filter((node) => node.shape === 'hub').map((node) => [node.id, middleOf(node)]));
   const drawn = new Set([...hubs.keys(), ...board.edges.map((e) => e.relationId), ...board.loops.map((l) => l.relationId)]);
   const continuation = request.cardsFrom != null || request.relationsFrom != null;
-  const wantCards = !continuation || request.cardsFrom != null;
-  const wantRelations = !continuation || request.relationsFrom != null;
-
-  const cards = wantCards
-    ? board.nodes
-        .filter((node) => node.shape === 'card')
-        .map((node): CardAnswer => ({ id: node.id, kind: node.entity.kind, name: node.label, ...middleOf(node) }))
-        .sort(readingOrder)
-    : [];
-  const relations = wantRelations
-    ? data.relations
-        .filter(({ relation }) => drawn.has(relation.id))
-        .map(({ relation, roles }) => {
-          const onBoard = roles.filter((role) => nodeIds.has(role.targetId));
-          return { id: relation.id, name: relationName(relation, roles), changed: relation.updatedAt, at: hubs.get(relation.id), members: onBoard.map(member), notOnBoard: roles.length - onBoard.length };
-        })
-    : [];
+  const cardsFrom = continuation ? request.cardsFrom : 0;
+  const relationsFrom = continuation ? request.relationsFrom : 0;
+  const cards = board.nodes.filter((node) => node.shape === 'card')
+    .map((node) => ({ id: node.id, ...middleOf(node) })).sort(readingOrder);
+  const relationIds = data.relations.map(({ relation }) => relation.id).filter((id) => drawn.has(id));
+  const cardPage = cardsFrom == null ? [] : cards.slice(cardsFrom, cardsFrom + BOARD_LIMITS.cards);
+  const relationPage = relationsFrom == null ? [] : relationIds.slice(relationsFrom, relationsFrom + BOARD_LIMITS.relations);
+  const namedCards = (await store.getEntities(cardPage.map(({ id }) => id)))
+    .map((entity, i) => ({ ...cardPage[i], kind: entity!.kind, name: getDisplayName(entity!) }));
+  const byId = new Map((await store.getRelations(relationPage)).map((row) => [row.relation.id, row]));
+  const namedRelations = relationPage.map((id) => {
+    const { relation, roles } = byId.get(id)!;
+    const members = roles.filter((role) => nodeIds.has(role.targetId)).slice(0, BOARD_LIMITS.members).map(member);
+    return { id, name: relationName(relation, roles), ...hubs.get(id), members, total: roles.length };
+  });
 
   return (halvings = 0) => {
     const [cardLimit, relationLimit, memberLimit] = [BOARD_LIMITS.cards, BOARD_LIMITS.relations, BOARD_LIMITS.members].map((n) => Math.max(1, n >> halvings));
     const answer: WhiteboardAnswer = { id: view.id, title: view.title };
-    if (wantCards) {
-      const from = request.cardsFrom ?? 0;
-      answer.cards = cards.slice(from, from + cardLimit);
-      const count = cards.length - from - cardLimit;
-      if (count > 0) answer.moreCards = { count, next: { board: view.id, cardsFrom: from + cardLimit } };
+    if (cardsFrom != null) {
+      answer.cards = namedCards.slice(0, cardLimit);
+      const count = cards.length - cardsFrom - cardLimit;
+      if (count > 0) answer.moreCards = { count, next: { board: view.id, cardsFrom: cardsFrom + cardLimit } };
     }
-    if (wantRelations) {
-      const from = request.relationsFrom ?? 0;
-      answer.relations = relations.slice(from, from + relationLimit).map(({ id, name, changed, at, members, notOnBoard }) => {
-        const found: BoardRelationAnswer = { id, name, ...(at ?? {}), members: members.slice(0, memberLimit) };
-        if (notOnBoard > 0) found.notOnBoard = notOnBoard;
-        const count = members.length - memberLimit;
-        if (count > 0) found.moreMembers = { count, next: { id, changed, membersFrom: notOnBoard > 0 ? 0 : memberLimit } };
-        return found;
+    if (relationsFrom != null) {
+      answer.relations = namedRelations.slice(0, relationLimit).map(({ total, members, ...relation }) => {
+        const shown = members.slice(0, memberLimit);
+        const otherMembers = total - shown.length;
+        return { ...relation, members: shown, ...(otherMembers > 0 && { otherMembers }) };
       });
-      const count = relations.length - from - relationLimit;
-      if (count > 0) answer.moreRelations = { count, next: { board: view.id, relationsFrom: from + relationLimit } };
+      const count = relationIds.length - relationsFrom - relationLimit;
+      if (count > 0) answer.moreRelations = { count, next: { board: view.id, relationsFrom: relationsFrom + relationLimit } };
     }
     return answer;
   };

@@ -538,7 +538,7 @@ impl Store {
                 // A deferred transaction: the version and the rows come from one snapshot.
                 let tx = self.conn.transaction()?;
                 let version = data_version(&tx)?;
-                let data = read_request(&tx, read)?;
+                let data = read_request(&tx, read, true)?;
                 tx.commit()?;
                 Ok(Outcome::Ok { version, data })
             }
@@ -576,7 +576,7 @@ fn data_version(tx: &Connection) -> Result<i64> {
     Ok(tx.query_row("SELECT value FROM store_meta WHERE key = 'data_version'", [], |row| row.get(0))?)
 }
 
-fn read_request(tx: &Connection, request: Request) -> Result<String> {
+fn read_request(tx: &Connection, request: Request, board_labels: bool) -> Result<String> {
     Ok(match request {
         Request::GetEntities { ids } => {
             let mut stmt = tx.prepare_cached(&format!("SELECT {ENTITY_COLUMNS} FROM entities WHERE id = ?1"))?;
@@ -815,17 +815,18 @@ fn read_request(tx: &Connection, request: Request) -> Result<String> {
             let on_board: HashSet<&str> = placements.iter().map(|p| p.entity_id.as_str()).collect();
             let with_blocks: BTreeSet<&str> = roles
                 .iter()
-                .filter(|role| role.target_block_id.as_deref().is_some_and(|block| !block.is_empty()) && on_board.contains(role.relation_id.as_str()))
+                .filter(|role| board_labels && role.target_block_id.as_deref().is_some_and(|block| !block.is_empty()) && on_board.contains(role.relation_id.as_str()))
                 .map(|role| role.target_id.as_str())
                 .collect();
             let entities = query(
                 tx,
-                "SELECT id, kind, title, link_origin, updated_at, deleted_at, plain_text, \
+                "SELECT id, kind, CASE WHEN ?4 THEN title END, link_origin, updated_at, deleted_at, \
+                   CASE WHEN ?4 THEN plain_text ELSE '' END, \
                    CASE WHEN id IN (SELECT value FROM json_each(?3)) THEN content END \
                  FROM entities WHERE id IN (SELECT value FROM json_each(?1) UNION \
                  SELECT value FROM json_each(?2) UNION \
                  SELECT target_id FROM relation_roles WHERE relation_id IN (SELECT value FROM json_each(?2))) ORDER BY id",
-                params![placed, found, serde_json::to_string(&with_blocks)?],
+                params![placed, found, serde_json::to_string(&with_blocks)?, board_labels],
                 board_entity_from_row,
             )?;
             serde_json::to_string(&BoardRows { placements, relation_ids, roles, entities })?

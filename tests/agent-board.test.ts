@@ -3,10 +3,11 @@
 
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EntityAnswer } from '../src/agent/getEntity';
-import { BOARD_NOT_FOUND, readWhiteboard, type BoardRelationAnswer, type CardAnswer, type ReadWhiteboardRequest, type WhiteboardAnswer, type WhiteboardListAnswer } from '../src/agent/readWhiteboard';
+import { BOARD_LIMITS, BOARD_NOT_FOUND, readWhiteboard, type BoardRelationAnswer, type CardAnswer, type ReadWhiteboardRequest, type WhiteboardAnswer, type WhiteboardListAnswer } from '../src/agent/readWhiteboard';
 import { buildBoard, withHidden } from '../src/canvas/board';
 import { loadBoardData } from '../src/canvas/boardData';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
@@ -67,13 +68,22 @@ async function expectSameInBothEngines(reader: ReturnType<typeof startReader>, t
 }
 
 const dir = tempDatabaseDir();
-const dbPath = join(dir, 'axiomforge.sqlite');
-const transport = openRustDatabase(dbPath);
-const app = new TauriSqliteStore(transport, { staging: null });
+let folder: string;
+let dbPath: string;
+let transport: ReturnType<typeof openRustDatabase>;
+let app: TauriSqliteStore;
 let reader: ReturnType<typeof startReader>;
-let mainBoard = '';
-afterAll(() => reader?.stop());
-beforeAll(() => { reader = startReader(dir); });
+beforeEach(() => {
+  folder = mkdtempSync(join(dir, 'board-'));
+  dbPath = join(folder, 'axiomforge.sqlite');
+  transport = openRustDatabase(dbPath);
+  app = new TauriSqliteStore(transport, { staging: null });
+  reader = startReader(folder);
+});
+afterEach(async () => {
+  await reader.stop();
+  transport.close?.();
+});
 
 const place = (viewId: string, entityId: string, x: number, y: number, hidden = false) =>
   app.savePlacement({ viewId, entityId, x, y, styleJson: withHidden('{}', hidden) });
@@ -88,12 +98,15 @@ describe('read_whiteboard', () => {
 
     const tool = (await reader.listTools()).find((t) => t.name === 'read_whiteboard')!;
     expect(tool.description).toContain('get_entity');
-    for (const [args, part] of [[{ board: '' }, '`board`'], [{ board: 'x', zoom: 2 }, 'no field `zoom`'], [{ board: 'x', cardsFrom: -1 }, '`cardsFrom`'], [{ cardsFrom: 1 }, '`board`']] as const) {
+    for (const key of ['cardsFrom', 'relationsFrom']) {
+      expect(tool.inputSchema.properties?.[key]).toMatchObject({ description: expect.stringContaining('together with `board`') });
+    }
+    for (const [args, part] of [[{ board: '' }, '`board`'], [{ board: 'x', zoom: 2 }, 'no field `zoom`'], [{ board: 'x', cardsFrom: -1 }, '`cardsFrom`'], [{ cardsFrom: 1 }, '`board`'], [{ relationsFrom: 0 }, '`board`']] as const) {
       expect(await reader.call('read_whiteboard', args)).toMatchObject({ isError: true, text: expect.stringContaining(part) });
     }
 
     await app.init();
-    mainBoard = (await app.listViews()).find((v) => v.viewType === 'whiteboard')!.id;
+    const mainBoard = (await app.listViews()).find((v) => v.viewType === 'whiteboard')!.id;
     expect(await reader.read<WhiteboardListAnswer>()).toEqual({ boards: [{ id: mainBoard, title: 'Default Whiteboard' }] });
     expect(await reader.read({ board: mainBoard })).toEqual({ id: mainBoard, title: 'Default Whiteboard', cards: [], relations: [] });
 
@@ -104,6 +117,8 @@ describe('read_whiteboard', () => {
   });
 
   test('matches a hand-written board with cards, lines, loops, hubs, hidden items and Trash', async () => {
+    const mainBoard = 'main';
+    await app.upsertView({ id: mainBoard, viewType: 'whiteboard', title: 'Default Whiteboard', queryJson: '{}' });
     for (const [id, title] of [['a', 'Alpha'], ['b', 'Beta'], ['off', 'Off'], ['hid', 'Hidden'], ['gone', 'SECRET-CARD']] as const) await app.createNote({ id, title });
     await app.createNote({ id: 'u' });
     await app.saveContent('u', docOf(p('u1', 'see ', chip('gone'))));
@@ -118,7 +133,7 @@ describe('read_whiteboard', () => {
     const trashHub = (await app.createRelation({ title: 'Trash Hub', roles: roles('a', 'b', 'gone') })).id;
     await app.createBinaryLink('a', 'hid', { label: 'To Hidden' });
 
-    await place(mainBoard, 'b', 200, 100); // middle (300, 138)
+    await app.savePlacement({ viewId: mainBoard, entityId: 'b', x: 200, y: 70, width: 320, height: 136, styleJson: '{}' });
     await place(mainBoard, 'a', 0, 100); // middle (100, 138)
     await place(mainBoard, 'u', 50, 0); // middle (150, 38)
     await place(mainBoard, 'hid', 400, 0, true);
@@ -139,36 +154,63 @@ describe('read_whiteboard', () => {
       cards: [
         { id: 'u', kind: 'note', name: 'see in the Trash', x: 150, y: 38 },
         { id: 'a', kind: 'note', name: 'Alpha', x: 100, y: 138 },
-        { id: 'b', kind: 'note', name: 'Beta', x: 300, y: 138 },
+        { id: 'b', kind: 'note', name: 'Beta', x: 360, y: 138 },
       ],
       relations: [
-        { id: trashHub, name: 'Trash Hub', x: 200, y: 214, members: [{ role: 'r0', id: 'a', name: 'Alpha' }, { role: 'r1', id: 'b', name: 'Beta' }], notOnBoard: 1 },
+        { id: trashHub, name: 'Trash Hub', x: 230, y: 214, members: [{ role: 'r0', id: 'a', name: 'Alpha' }, { role: 'r1', id: 'b', name: 'Beta' }], otherMembers: 1 },
         { id: outer, name: 'About Hub', members: [{ role: 'r0', id: autoHub, name: 'Auto Hub' }, { role: 'r1', id: 'b', name: 'Beta' }] },
-        { id: autoHub, name: 'Auto Hub', x: 200, y: 214, members: [{ role: 'r0', id: 'a', name: 'Alpha' }, { role: 'r1', id: 'b', name: 'Beta' }], notOnBoard: 1 },
-        { id: placedHub, name: 'Placed Hub', x: 90, y: 322, members: [{ role: 'p', id: 'a', name: 'Alpha' }], notOnBoard: 1 },
+        { id: autoHub, name: 'Auto Hub', x: 230, y: 214, members: [{ role: 'r0', id: 'a', name: 'Alpha' }, { role: 'r1', id: 'b', name: 'Beta' }], otherMembers: 1 },
+        { id: placedHub, name: 'Placed Hub', x: 90, y: 322, members: [{ role: 'p', id: 'a', name: 'Alpha' }], otherMembers: 1 },
         { id: loop, name: 'Loop', members: [{ role: 'source', id: 'a', name: 'Alpha' }, { role: 'target', id: 'a', name: 'Alpha' }] },
         { id: line, name: 'Line', members: [{ role: 'source', id: 'a', name: 'Alpha' }, { role: 'target', id: 'b', name: 'Beta' }] },
       ],
     });
   });
 
+  test('names a drawn link and its block member as get_entity does', async () => {
+    await app.upsertView({ id: 'links', viewType: 'whiteboard', title: 'Links', queryJson: '{}' });
+    await app.createNote({ id: 'left', title: 'Left' });
+    await app.createNote({ id: 'right', title: 'Right' });
+    await app.saveContent('right', docOf(p('anchor', 'Anchor block words')));
+    const { id } = await app.createBinaryLink('left', 'right', { targetBlockId: 'anchor' });
+    await place('links', 'left', 0, 0);
+    await place('links', 'right', 200, 0);
+
+    const own = JSON.parse((await reader.call('get_entity', { id })).text) as EntityAnswer;
+    expect(own.name).toBe('Left → Right › Anchor block words');
+    expect((await reader.read({ board: 'links' })).relations).toEqual([{ id, name: own.name, members: own.members! }]);
+    await place('links', id, 0, 200);
+    await place('links', 'right', 200, 0, true);
+    expect((await reader.read({ board: 'links' })).relations).toEqual([
+      { id, name: own.name, x: 80, y: 222, members: own.members!.slice(0, 1), otherMembers: 1 },
+    ]);
+    await expectSameInBothEngines(reader, transport, 'links');
+  });
+
   test('pages >200 cards/relations and >20 members, and halves an oversized answer', async () => {
     await app.upsertView({ id: 'big', viewType: 'whiteboard', title: 'Big', queryJson: '{}' });
     const notes = Array.from({ length: 215 }, (_, i) => `n${String(i).padStart(3, '0')}`);
-    for (const id of notes) await app.createNote({ id, title: id });
+    await app.importEntities({
+      entities: [...notes, 'off-a', 'off-b'].map((id) => ({ id, title: id, kind: 'note', content: docOf(), props: {}, createdAt: 1, updatedAt: 1 })),
+      roles: [],
+    });
     await app.setPlacements('big', notes.map((id, i) => ({ entityId: id, placement: { viewId: 'big', entityId: id, x: (i % 10) * 220, y: Math.floor(i / 10) * 100, styleJson: '{}' } })));
     for (let i = 0; i < 210; i++) await app.createBinaryLink(notes[i], notes[i + 1], { label: `E${i}` });
-    const bigHub = (await app.createRelation({ title: 'Big Hub', roles: roles(...notes.slice(0, 25)) })).id;
+    const bigHub = (await app.createRelation({ title: 'Big Hub', roles: roles('off-a', ...notes.slice(0, 25), 'off-b') })).id;
 
     const { first, cards, relations } = await readWhole(reader, 'big');
     expect([first.cards!.length, first.moreCards, first.relations!.length, first.moreRelations]).toEqual([
       200, { count: 15, next: { board: 'big', cardsFrom: 200 } }, 200, { count: 11, next: { board: 'big', relationsFrom: 200 } },
     ]);
     expect([cards.length, new Set(cards.map((c) => c.id)).size, relations.length, new Set(relations.map((r) => r.id)).size]).toEqual([215, 215, 211, 211]);
+    expect(await reader.read({ ...first.moreCards!.next, ...first.moreRelations!.next })).toEqual({
+      id: 'big', title: 'Big', cards: cards.slice(200), relations: relations.slice(200),
+    });
     const hub = relations.find((r) => r.id === bigHub)!;
-    expect([hub.members.length, hub.moreMembers!.count]).toEqual([20, 5]);
-    const rest = JSON.parse((await reader.call('get_entity', { ...hub.moreMembers!.next })).text) as EntityAnswer;
-    expect(rest.members!.length).toBe(5);
+    expect(hub).toEqual({
+      id: bigHub, name: 'Big Hub', x: expect.any(Number), y: expect.any(Number), otherMembers: 7,
+      members: notes.slice(0, 20).map((id, i) => ({ id, name: id, role: `r${i + 1}` })),
+    });
     await expectSameInBothEngines(reader, transport, 'big');
 
     // Halving: 120 cards with 600-char CJK names (~180 KB) must fit under 100 KB and reassemble whole.
@@ -176,7 +218,7 @@ describe('read_whiteboard', () => {
     const wide = Array.from({ length: 120 }, (_, i) => `w${String(i).padStart(3, '0')}`);
     for (const id of wide) await app.createNote({ id, title: '名'.repeat(600) });
     await app.setPlacements('wide', wide.map((id, i) => ({ entityId: id, placement: { viewId: 'wide', entityId: id, x: i * 10, y: 0, styleJson: '{}' } })));
-    const child = Bun.spawn([readerProgram, dir], { stdin: 'pipe', stdout: 'pipe' });
+    const child = Bun.spawn([readerProgram, folder], { stdin: 'pipe', stdout: 'pipe' });
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_whiteboard', arguments: { board: 'wide' }, _meta: META } })}\n`);
     child.stdin.end();
     const line = (await new Response(child.stdout).text()).trim();
@@ -184,6 +226,26 @@ describe('read_whiteboard', () => {
     const halved = JSON.parse(JSON.parse(line).result.content[0].text) as WhiteboardAnswer;
     expect([halved.cards![0].name, halved.cards!.length < 120, halved.moreCards!.count]).toEqual([`${'名'.repeat(500)}…`, true, 120 - halved.cards!.length]);
     expect((await readWhole(reader, 'wide')).cards.map((c) => c.id)).toEqual(wide);
+  }, 30_000);
+
+  test('reads names for just one page of untitled cards with long bodies', async () => {
+    await app.upsertView({ id: 'long', viewType: 'whiteboard', title: 'Long', queryJson: '{}' });
+    const placements = Array.from({ length: 500 }, (_, i) => ({
+      entityId: `long-${i}`, viewId: 'long', x: i * 220, y: 0, styleJson: '{}',
+    }));
+    await app.importEntities({
+      entities: placements.map(({ entityId: id }) => ({ id, kind: 'note', content: docOf(), props: {}, createdAt: 1, updatedAt: 1 })),
+      roles: [],
+    });
+    await app.setPlacements('long', placements.map((placement) => ({ entityId: placement.entityId, placement })));
+    const body = 'x'.repeat(200 * 1024);
+    runSql(dbPath, 'UPDATE entities SET content = ?, plain_text = ?', docOf(p('name', 'Long note'), p('body', body)), `Long note\n${body}`);
+
+    const result = await reader.call('read_whiteboard', { board: 'long' });
+    expect(result.isError, result.text.slice(0, 500)).toBe(false);
+    const answer = JSON.parse(result.text) as WhiteboardAnswer;
+    expect(answer.moreCards).toEqual({ count: 300, next: { board: 'long', cardsFrom: 200 } });
+    expect(answer.cards!.map(({ name }) => name)).toEqual(Array(BOARD_LIMITS.cards).fill('Long note'));
   }, 30_000);
 
   test('matches buildBoard in the app on a random board (cards, hubs, lines and loops)', async () => {
