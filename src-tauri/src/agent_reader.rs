@@ -41,23 +41,23 @@ fn write_reader(path: &Path, mut source: impl Read) -> io::Result<()> {
         temp.as_file().set_permissions(fs::Permissions::from_mode(0o700))?;
     }
     temp.as_file().sync_all()?;
-    let staged = temp.into_temp_path();
-    let result = fs::rename(&staged, path);
+    // Persist also clears the temporary file attribute on Windows.
+    let Err(error) = temp.into_temp_path().persist(path) else { return Ok(()) };
     #[cfg(windows)]
-    if result.as_ref().is_err_and(|error| matches!(error.raw_os_error(), Some(5 | 32)))
+    if matches!(error.error.raw_os_error(), Some(5 | 32))
         && fs::symlink_metadata(path).is_ok_and(|info| info.is_file())
     {
         // Windows lets a running executable move away but won't replace it in place.
-        let old = staged.with_extension("old");
+        let old = error.path.with_extension("old");
         fs::rename(path, &old)?;
-        if let Err(error) = fs::rename(&staged, path) {
+        if let Err(error) = error.path.persist_noclobber(path) {
             fs::rename(&old, path)?;
-            return Err(error);
+            return Err(error.error);
         }
         let _ = fs::remove_file(old);
         return Ok(());
     }
-    result
+    Err(error.error)
 }
 
 pub fn clean_old(dir: &Path) {
@@ -81,6 +81,11 @@ mod tests {
         let path = dir.path().join(NAME);
         install(&path, b"old").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"old");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(fs::metadata(&path).unwrap().file_attributes() & 0x100, 0); // FILE_ATTRIBUTE_TEMPORARY
+        }
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         file.set_times(fs::FileTimes::new().set_modified(time)).unwrap();
