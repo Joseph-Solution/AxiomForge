@@ -87,7 +87,7 @@ jobs:
         working-directory: src-tauri
       - run: 'cargo test -p axiomforge-store --lib read::'
         working-directory: src-tauri
-      - run: bun test tests/agent-reader.test.ts
+      - run: bun test tests/agent-reader.test.ts tests/agent-protocol.test.ts
 
   e2e:
     name: End to end (browser and desktop)
