@@ -29,18 +29,28 @@ JSON.parse = (...args) => {
   }
 };
 
-Object.assign(globalThis, {
-  /**
-   * One get_entity, its arguments already checked. The program asks again with one more halving while the
-   * answer is too large to send; what is left out comes with the request for it, as for any long answer.
-   */
-  answer: async (request: string, halvings: number, lastEdit?: string) => {
+type Tool = (request: unknown, halvings: number) => Promise<object>;
+
+const tools: Record<string, Tool> = {
+  get_entity: (request, halvings) => {
     LIMITS.text = Math.max(100, full.text >> halvings);
     LIMITS.relations = Math.max(1, full.relations >> halvings);
     LIMITS.members = Math.max(1, full.members >> halvings);
-    const asked: GetEntityRequest = JSON.parse(request);
+    return getEntity(store, request as GetEntityRequest);
+  },
+};
+
+Object.assign(globalThis, {
+  /**
+   * One tool call, its arguments already checked. The program asks again with one more halving while the
+   * answer is too large to send; what is left out comes with the request for it, as for any long answer.
+   */
+  answer: async (tool: string, request: string, halvings: number, lastEdit?: string) => {
+    const run = Object.hasOwn(tools, tool) ? tools[tool] : undefined;
+    if (!run) throw new Error(`Unknown tool: ${tool}`);
+    const asked: unknown = JSON.parse(request);
     broke = undefined;
-    const answer = await getEntity(store, asked);
+    const answer = await run(asked, halvings);
     if (broke) throw broke;
     return JSON.stringify({ ...answer, lastEdit }, cut);
   },

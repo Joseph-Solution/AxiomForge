@@ -65,10 +65,10 @@ impl Engine {
         Ok(Engine { context, current, deadline })
     }
 
-    fn run(&self, request: &str, halvings: u32, last_edit: Option<&str>) -> rquickjs::Result<String> {
+    fn run(&self, tool: &str, request: &str, halvings: u32, last_edit: Option<&str>) -> rquickjs::Result<String> {
         self.context.with(|ctx| {
             let answer: Function = ctx.globals().get("answer")?;
-            answer.call::<_, Promise>((request, halvings, last_edit))?.finish::<String>()
+            answer.call::<_, Promise>((tool, request, halvings, last_edit))?.finish::<String>()
         })
     }
 }
@@ -85,8 +85,8 @@ impl Reader {
         Reader { database, bundle, time, engine: None }
     }
 
-    /// One get_entity: the answer as JSON, or a sentence saying why there is none.
-    fn get_entity(&mut self, request: &str) -> Result<String, String> {
+    /// One tool call: the answer as JSON, or a sentence saying why there is none.
+    fn call(&mut self, tool: &str, request: &str) -> Result<String, String> {
         let deadline = Instant::now() + self.time;
         let mut store = ReadStore::open(&self.database).map_err(|refused| refused.to_string())?;
         store.stop_at(deadline);
@@ -100,7 +100,7 @@ impl Reader {
         engine.current.replace(Some(store));
         // An answer too large to send is asked for again with half as much in it (src/agent/reader.ts).
         for halvings in 0..8 {
-            let Ok(answer) = engine.run(request, halvings, last_edit.as_deref()) else {
+            let Ok(answer) = engine.run(tool, request, halvings, last_edit.as_deref()) else {
                 return Err(if Instant::now() >= deadline { TOO_SLOW } else { FAILED }.into());
             };
             if Value::from(answer.as_str()).to_string().len() <= MAX_ANSWER {
@@ -170,9 +170,9 @@ mod tests {
     fn the_bundle_runs_and_has_no_way_out_but_the_store() {
         let (dir, path) = database("reader");
         let mut reader = Reader::new(dir.join("none.sqlite"), BUNDLE, TIME_LIMIT);
-        assert_eq!(reader.get_entity(r#"{"id":"x"}"#), Err(ReadError::Missing.to_string()));
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#), Err(ReadError::Missing.to_string()));
         reader.database = path;
-        assert_eq!(reader.get_entity(r#"{"id":"x"}"#).unwrap(), r#"{"error":"There is no note or relation with that id."}"#);
+        assert_eq!(reader.call("get_entity", r#"{"id":"x"}"#).unwrap(), r#"{"error":"There is no note or relation with that id."}"#);
         let engine = reader.engine.as_ref().unwrap();
         let missing: String = engine.context.with(|ctx| {
             let names = "['require', 'process', 'Bun', 'fetch', 'XMLHttpRequest', 'WebSocket', 'std', 'os', 'console']";
@@ -185,7 +185,7 @@ mod tests {
     }
 
     /// Stands in for the bundle: fails as the request says, and counts the calls this engine has had.
-    const FAILING: &str = "let calls = 0; globalThis.answer = async (how) => {
+    const FAILING: &str = "let calls = 0; globalThis.answer = async (_tool, how) => {
         await null;
         if (how === 'loop') for (;;) {}
         // 640 MB, and no more should nothing stop it.
@@ -199,7 +199,7 @@ mod tests {
     fn a_call_that_fails_is_stopped_and_the_next_one_starts_afresh() {
         let (dir, path) = database("limits");
         let mut reader = Reader::new(path, FAILING, TIME_LIMIT);
-        let mut call = |how: &str| reader.get_entity(how);
+        let mut call = |how: &str| reader.call("get_entity", how);
         assert_eq!([call("count"), call("count")], [Ok("1".into()), Ok("2".into())]);
         for (how, sentence) in [("loop", TOO_SLOW), ("memory", FAILED), ("crash", FAILED)] {
             let start = Instant::now();
