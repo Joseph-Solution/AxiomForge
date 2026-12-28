@@ -109,7 +109,7 @@ export async function readEntity(store: ReadingStore, request: GetEntityRequest)
 
 export const getEntity = async (store: ReadingStore, request: GetEntityRequest, limits: Limits = LIMITS) => (await readEntity(store, request))(limits);
 
-function member(role: RoleWithTarget): Member {
+export function member(role: RoleWithTarget<Pick<Entity, 'kind' | 'title' | 'plainText' | 'deletedAt'> & { content?: string }>): Member {
   if (role.target?.deletedAt != null) return { role: role.roleName, name: IN_THE_TRASH };
   const found: Member = { role: role.roleName, id: role.targetId, name: memberName(role) };
   if (role.targetBlockId) found.block = role.targetBlockId;
