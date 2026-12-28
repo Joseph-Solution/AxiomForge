@@ -4,7 +4,7 @@
 //! See docs/architecture/agent-access.md.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
@@ -65,7 +65,8 @@ impl ReadStore {
         let unreadable = |_: rusqlite::Error| ReadError::Unreadable;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(unreadable)?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(unreadable)?;
+        // Shorter than a call may take: nothing stops the wait for a lock.
+        conn.busy_timeout(Duration::from_secs(1)).map_err(unreadable)?;
         // Ends when the connection is dropped. The first read below fixes the state it sees.
         conn.execute_batch("BEGIN").map_err(unreadable)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(unreadable)?;
@@ -74,6 +75,22 @@ impl ReadStore {
             std::cmp::Ordering::Less => Err(ReadError::Older),
             std::cmp::Ordering::Equal => Ok(ReadStore { conn }),
         }
+    }
+
+    /// From `deadline` on, a running query fails instead of going on.
+    pub fn stop_at(&mut self, deadline: Instant) {
+        // Looked at every 1000 steps of SQLite's machine.
+        let _ = self.conn.progress_handler(1000, Some(move || Instant::now() >= deadline));
+    }
+
+    /// When a note or relation last changed, in UTC; none in an empty database.
+    pub fn last_edit(&self) -> Option<String> {
+        // One lookup in (kind, updated_at) for each kind.
+        const NEWEST: &str = "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', MAX(at) / 1000, 'unixepoch') FROM (
+            SELECT MAX(updated_at) AS at FROM entities WHERE kind = 'note'
+            UNION ALL SELECT MAX(updated_at) FROM entities WHERE kind = 'relation'
+            UNION ALL SELECT MAX(updated_at) FROM entities WHERE kind = 'doc')";
+        self.conn.query_row(NEWEST, [], |row| row.get(0)).ok().flatten()
     }
 
     /// A JSON request in, a JSON response out, as `Store::handle` answers it.
@@ -113,6 +130,25 @@ mod tests {
         assert!(store.handle(r#"{"op":"commit","expectedVersion":null,"writes":{}}"#).contains(r#""ok":false"#));
         drop(store);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_query_running_at_the_deadline_is_stopped() {
+        let dir = folder("deadline");
+        let path = dir.join("db.sqlite");
+        drop(Store::open(path.to_str().unwrap()).unwrap());
+        let mut store = ReadStore::open(&path).unwrap();
+        assert_eq!(store.last_edit(), None);
+        store.stop_at(Instant::now() + Duration::from_millis(100));
+        // Some seconds of work when nothing stops it.
+        let long = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 30000000) SELECT COUNT(*) FROM c";
+        let stopped = store.conn.query_row(long, [], |row| row.get::<_, i64>(0)).unwrap_err();
+        assert_eq!(stopped.sqlite_error_code(), Some(rusqlite::ErrorCode::OperationInterrupted));
+        drop(store);
+        let add = "INSERT INTO entities (id, kind, created_at, updated_at) VALUES ('A', 'relation', 1, 86400000)";
+        Connection::open(&path).unwrap().execute(add, []).unwrap();
+        assert_eq!(ReadStore::open(&path).unwrap().last_edit().as_deref(), Some("1970-01-02T00:00:00Z"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

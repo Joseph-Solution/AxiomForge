@@ -1,69 +1,145 @@
 //! The reader: notes for AI agents, read-only (docs/architecture/agent-access.md). It runs the app's own
 //! TypeScript (src/agent, bundled into dist-agent/) in QuickJS, whose one way out is a `ReadStore`.
 //!
-//! `axiomforge-reader <data folder>`: a request per line on standard input, an answer per line. Each
-//! request is one read transaction. There is no default folder.
+//! `axiomforge-reader <data folder>`: an MCP server on standard input and output (protocol.rs). Each tool
+//! call is one read transaction, stopped after `TIME_LIMIT`. There is no default folder.
 
 #![windows_subsystem = "windows"]
 
-use std::cell::RefCell;
-use std::io::{BufRead, Write};
+mod protocol;
+
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use axiomforge_store::ReadStore;
 use rquickjs::{Context, Function, Promise, Runtime};
+use serde_json::Value;
 
 const BUNDLE: &str = include_str!("../../../dist-agent/reader.js");
 /// All the engine may hold.
 const MEMORY_LIMIT: usize = 512 << 20;
+/// How deep the engine may recurse, which is as deep as a note is nested. Its thread has twice as much, so
+/// that going too far is an error and not the end of the program.
+const STACK_LIMIT: usize = 8 << 20;
+/// The longest one call may take.
+const TIME_LIMIT: Duration = Duration::from_secs(2);
+/// The longest request line read.
+const MAX_LINE: usize = 64 << 10;
+/// What an answer's text may take of a line of 100 KB, as it is written there; the rest is the envelope.
+const MAX_ANSWER: usize = 98_000;
 const FAILED: &str = "The reader could not answer this request.";
+const TOO_SLOW: &str = "This note or relation is too large to be read in time: the reader stops a call after two seconds.";
 
-/// The store of the request being answered.
+/// The store of the call being answered.
 type Current = Rc<RefCell<Option<ReadStore>>>;
 
-struct Reader {
+/// QuickJS with the bundle loaded. Thrown away after any failure.
+struct Engine {
     context: Context,
     current: Current,
-    database: PathBuf,
+    deadline: Rc<Cell<Instant>>,
 }
 
-impl Reader {
-    fn new(database: PathBuf) -> rquickjs::Result<Reader> {
+impl Engine {
+    fn new(bundle: &str, deadline: Instant) -> rquickjs::Result<Engine> {
         let runtime = Runtime::new()?;
         runtime.set_memory_limit(MEMORY_LIMIT);
+        runtime.set_max_stack_size(STACK_LIMIT);
+        let deadline = Rc::new(Cell::new(deadline));
+        let stop = deadline.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= stop.get())));
         let context = Context::full(&runtime)?;
         let current = Current::default();
         let store = current.clone();
         context.with(|ctx| {
             let read = move |request: String| match store.borrow().as_ref() {
                 Some(store) => store.handle(&request),
-                None => error(FAILED),
+                None => serde_json::json!({ "ok": false, "error": FAILED }).to_string(),
             };
             ctx.globals().set("__read", Function::new(ctx.clone(), read)?)?;
-            ctx.eval::<(), _>(BUNDLE)
+            ctx.eval::<(), _>(bundle)
         })?;
-        Ok(Reader { context, current, database })
+        Ok(Engine { context, current, deadline })
     }
 
-    fn answer(&self, line: &str) -> String {
-        let store = match ReadStore::open(&self.database) {
-            Ok(store) => store,
-            Err(refused) => return error(&refused.to_string()),
-        };
-        self.current.replace(Some(store));
-        let answer = self.context.with(|ctx| {
+    fn run(&self, request: &str, halvings: u32, last_edit: Option<&str>) -> rquickjs::Result<String> {
+        self.context.with(|ctx| {
             let answer: Function = ctx.globals().get("answer")?;
-            answer.call::<_, Promise>((line,))?.finish::<String>()
-        });
-        // The connection, and its read transaction, live for one request.
-        self.current.replace(None);
-        answer.unwrap_or_else(|_| error(FAILED))
+            answer.call::<_, Promise>((request, halvings, last_edit))?.finish::<String>()
+        })
     }
 }
 
-fn error(message: &str) -> String {
-    serde_json::json!({ "error": message }).to_string()
+struct Reader {
+    database: PathBuf,
+    bundle: &'static str,
+    time: Duration,
+    engine: Option<Engine>,
+}
+
+impl Reader {
+    fn new(database: PathBuf, bundle: &'static str, time: Duration) -> Reader {
+        Reader { database, bundle, time, engine: None }
+    }
+
+    /// One get_entity: the answer as JSON, or a sentence saying why there is none.
+    fn get_entity(&mut self, request: &str) -> Result<String, String> {
+        let deadline = Instant::now() + self.time;
+        let mut store = ReadStore::open(&self.database).map_err(|refused| refused.to_string())?;
+        store.stop_at(deadline);
+        let last_edit = store.last_edit();
+        // Taken out, so that a failure leaves none and the next call starts a fresh one.
+        let engine = match self.engine.take() {
+            Some(engine) => engine,
+            None => Engine::new(self.bundle, deadline).map_err(|_| FAILED)?,
+        };
+        engine.deadline.set(deadline);
+        engine.current.replace(Some(store));
+        // An answer too large to send is asked for again with half as much in it (src/agent/reader.ts).
+        for halvings in 0..8 {
+            let Ok(answer) = engine.run(request, halvings, last_edit.as_deref()) else {
+                return Err(if Instant::now() >= deadline { TOO_SLOW } else { FAILED }.into());
+            };
+            if Value::from(answer.as_str()).to_string().len() <= MAX_ANSWER {
+                // The connection, and its read transaction, live for one call.
+                engine.current.replace(None);
+                self.engine = Some(engine);
+                return Ok(answer);
+            }
+        }
+        Err("This entry is too large to answer.".into())
+    }
+}
+
+/// Lines in, lines out, until the input closes. Nothing else is ever written to the output.
+fn serve(mut input: impl BufRead, mut output: impl Write, mut reader: Reader) {
+    let mut session = protocol::Session::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut input).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let answer = if line.len() > MAX_LINE && !line.ends_with(b"\n") {
+            if input.skip_until(b'\n').is_err() {
+                break;
+            }
+            Some(protocol::failure(Value::Null, -32600, "The request line is longer than 64 KB."))
+        } else if line.trim_ascii().is_empty() {
+            None
+        } else {
+            session.answer(&line, &mut reader)
+        };
+        if let Some(answer) = answer
+            && writeln!(output, "{answer}").and_then(|()| output.flush()).is_err()
+        {
+            break;
+        }
+    }
 }
 
 fn main() {
@@ -71,15 +147,10 @@ fn main() {
         eprintln!("usage: axiomforge-reader <data folder>");
         std::process::exit(2);
     };
-    // Without the bundle there is nothing to answer with: a build that is broken, not a request.
-    let reader = Reader::new(PathBuf::from(folder).join("axiomforge.sqlite")).expect("the bundle loads");
-    let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if writeln!(out, "{}", reader.answer(&line)).and_then(|()| out.flush()).is_err() {
-            break;
-        }
-    }
+    let database = PathBuf::from(folder).join("axiomforge.sqlite");
+    let serving = move || serve(std::io::stdin().lock(), std::io::stdout().lock(), Reader::new(database, BUNDLE, TIME_LIMIT));
+    let thread = std::thread::Builder::new().stack_size(2 * STACK_LIMIT).spawn(serving).expect("a thread starts");
+    thread.join().expect("serving ends");
 }
 
 #[cfg(test)]
@@ -87,23 +158,68 @@ mod tests {
     use super::*;
     use axiomforge_store::ReadError;
 
-    #[test]
-    fn the_bundle_runs_and_has_no_way_out_but_the_store() {
-        let dir = std::env::temp_dir().join(format!("axiomforge-reader-{}", std::process::id()));
+    fn database(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("axiomforge-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("axiomforge.sqlite");
-        let reader = Reader::new(path.clone()).unwrap();
-        assert_eq!(reader.answer(r#"{"id":"x"}"#), error(&ReadError::Missing.to_string()));
         drop(axiomforge_store::Store::open(path.to_str().unwrap()).unwrap());
-        assert_eq!(reader.answer(r#"{"id":"x"}"#), error("There is no note or relation with that id."));
-        assert_eq!(reader.answer("not json"), error(FAILED));
-        let missing: String = reader.context.with(|ctx| {
-            let names = "['require', 'process', 'Bun', 'fetch', 'XMLHttpRequest', 'WebSocket', 'std', 'os']";
+        (dir, path)
+    }
+
+    #[test]
+    fn the_bundle_runs_and_has_no_way_out_but_the_store() {
+        let (dir, path) = database("reader");
+        let mut reader = Reader::new(dir.join("none.sqlite"), BUNDLE, TIME_LIMIT);
+        assert_eq!(reader.get_entity(r#"{"id":"x"}"#), Err(ReadError::Missing.to_string()));
+        reader.database = path;
+        assert_eq!(reader.get_entity(r#"{"id":"x"}"#).unwrap(), r#"{"error":"There is no note or relation with that id."}"#);
+        let engine = reader.engine.as_ref().unwrap();
+        let missing: String = engine.context.with(|ctx| {
+            let names = "['require', 'process', 'Bun', 'fetch', 'XMLHttpRequest', 'WebSocket', 'std', 'os', 'console']";
             ctx.eval(format!("{names}.filter((name) => typeof globalThis[name] !== 'undefined').join()")).unwrap()
         });
         assert_eq!(missing, "");
         // Nor can a module be loaded.
-        assert!(reader.context.with(|ctx| ctx.eval::<Promise, _>("import('std')").and_then(|p| p.finish::<rquickjs::Value>()).is_err()));
+        assert!(engine.context.with(|ctx| ctx.eval::<Promise, _>("import('std')").and_then(|p| p.finish::<rquickjs::Value>()).is_err()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Stands in for the bundle: fails as the request says, and counts the calls this engine has had.
+    const FAILING: &str = "let calls = 0; globalThis.answer = async (how) => {
+        await null;
+        if (how === 'loop') for (;;) {}
+        // 640 MB, and no more should nothing stop it.
+        if (how === 'memory') for (const held = []; held.length < 40;) held.push(new ArrayBuffer(1 << 24));
+        if (how === 'crash') null.x;
+        if (how === 'large') return 'x'.repeat(200_000);
+        return String(++calls);
+    };";
+
+    #[test]
+    fn a_call_that_fails_is_stopped_and_the_next_one_starts_afresh() {
+        let (dir, path) = database("limits");
+        let mut reader = Reader::new(path, FAILING, TIME_LIMIT);
+        let mut call = |how: &str| reader.get_entity(how);
+        assert_eq!([call("count"), call("count")], [Ok("1".into()), Ok("2".into())]);
+        for (how, sentence) in [("loop", TOO_SLOW), ("memory", FAILED), ("crash", FAILED)] {
+            let start = Instant::now();
+            assert_eq!(call(how), Err(sentence.into()), "{how}");
+            assert!(start.elapsed() < TIME_LIMIT * 2, "{how}");
+            assert_eq!(call("count"), Ok("1".into()), "after {how}");
+        }
+        assert_eq!(call("large"), Err("This entry is too large to answer.".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_too_long_is_refused_and_the_next_one_read() {
+        // Padded after the message to an exact length: JSON allows trailing space.
+        const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let line = |length: usize| format!("{PING}{}\n", " ".repeat(length - PING.len()));
+        let input = line(MAX_LINE) + &line(MAX_LINE + 1) + &line(200_000) + "\n" + &line(50);
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output, Reader::new("nowhere".into(), "", TIME_LIMIT));
+        let answers: Vec<bool> = std::str::from_utf8(&output).unwrap().lines().map(|line| line.contains("64 KB")).collect();
+        assert_eq!(answers, [false, true, true, false]);
     }
 }

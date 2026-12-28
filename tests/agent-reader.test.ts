@@ -1,6 +1,8 @@
 // The reader program (src-tauri/reader) against the app: made-up notes written with the app's store, read
 // back through the program. See docs/architecture/agent-access.md (How the comparison works).
 
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -27,25 +29,19 @@ run(['cargo', 'build', '--quiet', '-p', 'axiomforge-reader', '--target-dir', tar
 const program = join(targetDir, 'debug', process.platform === 'win32' ? 'axiomforge-reader.exe' : 'axiomforge-reader');
 
 function startReader(folder: string) {
-  const child = Bun.spawn([program, folder], { stdin: 'pipe', stdout: 'pipe' });
-  const waiting: Array<(line: string) => void> = [];
-  void (async () => {
-    let buffer = '';
-    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-      const lines = (buffer + chunk).split('\n');
-      buffer = lines.pop()!;
-      for (const line of lines) waiting.shift()!(line);
-    }
-  })();
-  const ask = (request: GetEntityRequest) =>
-    new Promise<string>((answer) => {
-      waiting.push(answer);
-      child.stdin.write(`${JSON.stringify(request)}\n`);
-      child.stdin.flush();
-    });
-  return { get: async (request: GetEntityRequest) => JSON.parse(await ask(request)) as EntityAnswer, ask, stop: () => child.kill() };
+  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
+  const ready = client.connect(new StdioClientTransport({ command: program, args: [folder] }));
+  /** The tool's text, without `lastEdit`, which the app's functions don't give. */
+  const ask = async (request: GetEntityRequest) => {
+    await ready;
+    const result = await client.callTool({ name: 'get_entity', arguments: { ...request } });
+    const { text } = (result.content as Array<{ text: string }>)[0];
+    if (!text.startsWith('{')) return text;
+    const { lastEdit: _, ...answer } = JSON.parse(text);
+    return JSON.stringify(answer);
+  };
+  return { get: async (request: GetEntityRequest) => JSON.parse(await ask(request)) as EntityAnswer, ask, stop: () => client.close() };
 }
-
 const dir = tempDatabaseDir();
 const path = join(dir, 'axiomforge.sqlite');
 const transport = openRustDatabase(path);
@@ -269,7 +265,7 @@ describe('the reader program', () => {
     expect(await version()).toBe(before);
 
     const nowhere = startReader(join(dir, 'no-such-folder'));
-    expect(await nowhere.ask({ id: 'alpha' })).toBe('{"error":"There is no notes database in this folder."}');
+    expect(await nowhere.ask({ id: 'alpha' })).toBe('There is no notes database in this folder.');
     nowhere.stop();
   });
 });
