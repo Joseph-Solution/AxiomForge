@@ -2,15 +2,13 @@
 // defines `__read`, the only way out: one request to its read-only store, and the reply.
 
 import './noIds';
-import { getEntity, LIMITS, type GetEntityRequest } from './getEntity';
-import { searchGraph, SEARCH_LIMITS, type SearchGraphRequest } from './searchGraph';
+import { LIMITS, readEntity, type GetEntityRequest } from './getEntity';
+import { searchGraph, type SearchGraphRequest } from './searchGraph';
 import { visibleStore } from '../store/visibleStore';
 
 declare const __read: (request: string) => string;
 
 const store = visibleStore({ call: async (request) => JSON.parse(__read(JSON.stringify(request))) });
-const full = { ...LIMITS };
-
 /** Names and roles have no length of their own, so an answer cuts them. */
 const cut = (key: string, value: unknown) =>
   (key === 'name' || key === 'role') && typeof value === 'string' && value.length > 500
@@ -30,33 +28,46 @@ JSON.parse = (...args) => {
   }
 };
 
-type Tool = (request: unknown, halvings: number) => Promise<object>;
+/**
+ * Reads what the call needs, and gives the answer at a size: 0 is the full one, each step half as much.
+ */
+type Tool = (request: unknown) => Promise<(halvings: number) => object>;
 
 const tools: Record<string, Tool> = {
-  get_entity: (request, halvings) => {
-    LIMITS.text = Math.max(100, full.text >> halvings);
-    LIMITS.relations = Math.max(1, full.relations >> halvings);
-    LIMITS.members = Math.max(1, full.members >> halvings);
-    return getEntity(store, request as GetEntityRequest);
+  get_entity: async (request) => {
+    const at = await readEntity(store, request as GetEntityRequest);
+    return (halvings) =>
+      at({
+        text: Math.max(100, LIMITS.text >> halvings),
+        relations: Math.max(1, LIMITS.relations >> halvings),
+        members: Math.max(1, LIMITS.members >> halvings),
+      });
   },
-  search_graph: (request, halvings) => {
-    const asked = request as SearchGraphRequest;
-    const limit = Math.max(1, (asked.limit ?? SEARCH_LIMITS.defaultLimit) >> halvings);
-    return searchGraph(store, { ...asked, limit });
+  search_graph: async (request) => {
+    const answer = await searchGraph(store, request as SearchGraphRequest);
+    return (halvings) =>
+      halvings === 0 ? answer : { ...answer, hits: answer.hits.slice(0, Math.max(1, answer.hits.length >> halvings)) };
   },
 };
+
+/** The call in hand, between its attempts. */
+let sized: ((halvings: number) => object) | undefined;
 
 Object.assign(globalThis, {
   /**
    * One tool call, its arguments already checked. The program asks again with one more halving while the
    * answer is too large to send; what is left out comes with the request for it, as for any long answer.
+   * Only the first attempt reads.
    */
   answer: async (tool: string, request: string, halvings: number, lastEdit?: string) => {
-    const run = Object.hasOwn(tools, tool) ? tools[tool] : undefined;
-    if (!run) throw new Error(`Unknown tool: ${tool}`);
-    const asked: unknown = JSON.parse(request);
-    broke = undefined;
-    const answer = await run(asked, halvings);
+    if (halvings === 0) {
+      const run = Object.hasOwn(tools, tool) ? tools[tool] : undefined;
+      if (!run) throw new Error(`Unknown tool: ${tool}`);
+      sized = undefined; // what the last call read makes room for this one
+      broke = undefined;
+      sized = await run(JSON.parse(request));
+    }
+    const answer = sized!(halvings);
     if (broke) throw broke;
     return JSON.stringify({ ...answer, lastEdit }, cut);
   },

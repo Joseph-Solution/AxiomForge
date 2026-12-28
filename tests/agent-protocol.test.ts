@@ -4,12 +4,13 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createContext, runInContext } from 'node:vm';
 import type { EntityAnswer, GetEntityRequest } from '../src/agent/getEntity';
 import { blockNode as block, chipNode, docOf, type JSONNode } from '../src/core/tiptap';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
-import { openRustDatabase, readerProgram, tempDatabaseDir } from './rustStore';
+import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 const CURRENT = { pin: '2026-07-28' };
 
@@ -95,9 +96,7 @@ describe('the reader program as a server', () => {
     await note('abyss', 'Abyss');
     const deep = 100_000;
     const content = `${'{"type":"blockquote","content":['.repeat(deep)}${']}'.repeat(deep)}`;
-    const database = new Database(join(dir, 'axiomforge.sqlite'));
-    database.run('UPDATE entities SET content = ? WHERE id = ?', [`{"type":"doc","content":[${content}]}`, 'abyss']);
-    database.close();
+    runSql(join(dir, 'axiomforge.sqlite'), 'UPDATE entities SET content = ? WHERE id = ?', `{"type":"doc","content":[${content}]}`, 'abyss');
     const { child, output } = piped();
     child.stdin.write(requests(1, { id: 'nested' }) + requests(1, { id: 'abyss' }) + requests(1, { id: 'beta' }));
     child.stdin.end();
@@ -153,6 +152,21 @@ describe('the reader program as a server', () => {
     // wait for seconds.
     expect(beside.worst).toBeLessThan(1000);
   }, 60_000);
+
+  // The bundle as the program runs it, here with a way out that counts.
+  test('answered again at a smaller size, a call asks the store no more often', async () => {
+    await note('halved', 'Halved', p('h', chip('beta'), 'x'.repeat(20_000)));
+    await app.createRelation({ roles: ['halved', 'beta'].map((targetId) => ({ targetId, roleName: 'r' })) });
+    let reads = 0;
+    const realm = createContext({ __read: (request: string) => (reads++, JSON.stringify(transport.callSync(JSON.parse(request)))) });
+    runInContext(readFileSync(resolve(import.meta.dir, '../dist-agent/reader.js'), 'utf8'), realm);
+    const at = async (halvings: number) => JSON.parse(await realm.answer('get_entity', '{"id":"halved"}', halvings)) as EntityAnswer;
+    const full = await at(0);
+    const once = reads;
+    const halved = [await at(1), await at(2)];
+    expect([once > 0, reads]).toEqual([true, once]);
+    expect([full, ...halved].map(({ text }) => text!.length)).toEqual([12_000, 6000, 3000]);
+  });
 
   test('keeps every line under 100 KB and still answers everything in pieces', async () => {
     const long = Array.from({ length: 19 }, (_, i) => `long${i}`);
