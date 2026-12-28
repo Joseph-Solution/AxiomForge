@@ -1,7 +1,6 @@
 // The reader program (src-tauri/reader) against the app: made-up notes written with the app's store, read
 // back through the program. See docs/architecture/agent-access.md (How the comparison works).
 
-import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +13,7 @@ import { readMarkdown } from '../src/markdown/readMarkdown';
 import { contentVersion } from '../src/core/version';
 import { TauriSqliteStore } from '../src/store/tauriSqliteStore';
 import { visibleStore } from '../src/store/visibleStore';
-import { openRustDatabase, readerProgram, tempDatabaseDir } from './rustStore';
+import { openRustDatabase, readerProgram, runSql, tempDatabaseDir } from './rustStore';
 
 function startReader(folder: string) {
   const child = Bun.spawn([readerProgram, folder], { stdin: 'pipe', stdout: 'pipe' });
@@ -195,9 +194,7 @@ describe('the reader program', () => {
 
   test('after deleting: the answers written down beforehand, and nothing of what is in the Trash', async () => {
     // An old database whose index of links was never filled: the app renames nothing through it.
-    const old = new Database(path);
-    old.run('DELETE FROM entity_link_targets');
-    old.close();
+    runSql(path, 'DELETE FROM entity_link_targets');
     await app.deleteEntities(['gone', 'blank', 'purged', 'veiled', ids.secret]);
     expect((await app.getEntity('veil1'))!.plainText).toContain('SECRET');
     expect((await visibleStore(transport).getRelations([ids.secret]))[0].roles).toEqual([]);
