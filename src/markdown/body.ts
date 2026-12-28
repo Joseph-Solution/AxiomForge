@@ -33,7 +33,7 @@ function blocks(nodes: readonly JSONNode[], options: BodyOptions): string {
     if (!markdown) continue; // an empty line
     lists = LISTS.has(node.type ?? '') ? lists + 1 : 0;
     out.push(markdown);
-    const id = lists > 0 || node.type === 'blockquote' || node.type === 'codeBlock' ? idOf(node, options) : '';
+    const id = lists > 0 || node.type === 'blockquote' || node.type === 'codeBlock' || node.type === 'horizontalRule' ? idOf(node, options) : '';
     if (id) {
       out.push(id);
       lists = 0;

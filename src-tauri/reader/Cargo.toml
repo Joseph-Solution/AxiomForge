@@ -1,0 +1,13 @@
+[package]
+name = "axiomforge-reader"
+version = "0.1.0"
+edition = "2024"
+description = "Reads notes for AI agents, read-only, with the app's own rules"
+publish = false
+
+[dependencies]
+axiomforge-store = { path = "../store" }
+# QuickJS with no module loader and none of its std/os modules: the bundle gets no files, network or
+# processes from the engine.
+rquickjs = "0.15.0"
+serde_json = "1.0.154"

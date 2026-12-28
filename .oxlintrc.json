@@ -19,8 +19,8 @@
           "patterns": [
             { "group": ["dexie", "dexie/*"], "message": "Only src/store touches the database: use IGraphStore." },
             { "group": ["@tauri-apps/plugin-*"], "message": "Plugins are used from Rust, or from src/platform." },
-            // backup and folders are pure: they hold no storage.
-            { "group": ["**/store/**", "!**/store/interface", "!**/store/backup", "!**/store/folders"], "message": "Import from src/store or src/store/interface." }
+            // backup and folders are pure: they hold no storage. visibleStore only reads, for the agents' reader.
+            { "group": ["**/store/**", "!**/store/interface", "!**/store/backup", "!**/store/folders", "!**/store/visibleStore"], "message": "Import from src/store or src/store/interface." }
           ]
         }],
         "no-restricted-globals": ["error",

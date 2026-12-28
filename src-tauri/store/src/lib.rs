@@ -11,6 +11,7 @@
 //! See docs/architecture/store-api.md (Storage backends).
 
 mod ffi;
+mod read;
 mod schema;
 mod search;
 
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub use read::{ReadError, ReadRequest, ReadStore};
 pub use schema::SCHEMA_VERSION;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -424,7 +426,7 @@ fn summary_line(title: Option<&str>, plain_text: &str) -> Option<String> {
 }
 
 /// Candidate relations with exactly two slots (`source` and `target`) to a whole note or relation (`hasBareLinkSlots`).
-fn bare_explicit_ids(tx: &Transaction, candidates: &[String]) -> Result<HashSet<String>> {
+fn bare_explicit_ids(tx: &Connection, candidates: &[String]) -> Result<HashSet<String>> {
     let wanted: HashSet<&str> = candidates.iter().map(String::as_str).collect();
     let mut masks: HashMap<String, u8> = HashMap::with_capacity(candidates.len());
     let scan_all = candidates.len() >= 1000;
@@ -570,11 +572,11 @@ impl Store {
     }
 }
 
-fn data_version(tx: &Transaction) -> Result<i64> {
+fn data_version(tx: &Connection) -> Result<i64> {
     Ok(tx.query_row("SELECT value FROM store_meta WHERE key = 'data_version'", [], |row| row.get(0))?)
 }
 
-fn read_request(tx: &Transaction, request: Request) -> Result<String> {
+fn read_request(tx: &Connection, request: Request) -> Result<String> {
     Ok(match request {
         Request::GetEntities { ids } => {
             let mut stmt = tx.prepare_cached(&format!("SELECT {ENTITY_COLUMNS} FROM entities WHERE id = ?1"))?;
@@ -1071,7 +1073,7 @@ fn apply(tx: &Transaction, writes: &WriteSet) -> Result<()> {
 }
 
 fn query<T, P: rusqlite::Params>(
-    tx: &Transaction,
+    tx: &Connection,
     sql: &str,
     params: P,
     map: fn(&Row) -> rusqlite::Result<T>,
