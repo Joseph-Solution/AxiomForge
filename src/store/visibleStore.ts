@@ -4,7 +4,7 @@
 // plainText may still hold such a name, so names that come from the text are derived again.
 
 import { extractChips, rewriteChips, type ChipRef } from '../core/tiptap';
-import type { BackendReader, EntityRow, StorageBackend } from './backend';
+import { boardText, type BackendReader, type EntityRow, type StorageBackend } from './backend';
 import { GraphStore } from './graphStore';
 import { GraphTx } from './graphTx';
 import type { IGraphStore } from './interface';
@@ -13,9 +13,9 @@ import { SqliteBackend, type SqliteTransport } from './tauriSqliteStore';
 
 export const IN_THE_TRASH = 'in the Trash';
 
-export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'>;
+export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations' | 'listViews' | 'getBoard'>;
 
-const trashed = (row: EntityRow | null | undefined) => row?.deletedAt != null;
+const trashed = (row: { deletedAt?: number | null } | null | undefined) => row?.deletedAt != null;
 
 function blank(row: EntityRow): EntityRow {
   return { ...row, title: IN_THE_TRASH, content: '', plainText: IN_THE_TRASH, props: {}, linkTargets: [], hostId: null, parentId: null };
@@ -62,14 +62,29 @@ function visibleReader(reader: BackendReader): BackendReader {
     getEntities: async (ids: readonly string[]) => blanked(reader, await reader.getEntities(ids)),
     followNameLinks: reader.followNameLinks.bind(reader),
   } as BackendReader;
+  const getEntities = async (ids: readonly string[]) => named(source, await source.getEntities(ids));
   return {
     followNameLinks: source.followNameLinks,
-    getEntities: async (ids: readonly string[]) => named(source, await source.getEntities(ids)),
+    getEntities,
     queryRelations: async (query: Parameters<BackendReader['queryRelations']>[0]) => {
       const rows = await reader.queryRelations(query);
       const hidden = new Set(rows.entities.filter(trashed).map((row) => row.id));
       const entities = (await named(source, await blanked(reader, rows.entities))) as EntityRow[];
       // A hidden relation has no slots, and a slot's block is part of the hidden entity too.
+      const roles = rows.roles.filter((role) => !hidden.has(role.relationId)).map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
+      return { ...rows, entities, roles };
+    },
+    listViews: reader.listViews.bind(reader),
+    queryBoard: async (query: Parameters<BackendReader['queryBoard']>[0]) => {
+      const rows = await reader.queryBoard(query);
+      const hidden = new Set(rows.entities.filter(trashed).map((row) => row.id));
+      const untitled = rows.entities.flatMap((row) => (!hidden.has(row.id) && !row.title?.trim() && row.plainText ? [row.id] : []));
+      const derived = untitled.length ? new Map((await getEntities(untitled)).flatMap((row) => (row ? [[row.id, row]] : []))) : null;
+      const entities = rows.entities.map((row) => {
+        if (hidden.has(row.id)) return { ...row, title: IN_THE_TRASH, plainText: IN_THE_TRASH, content: undefined };
+        const fresh = derived?.get(row.id);
+        return fresh ? { ...row, plainText: boardText(fresh.plainText) } : row;
+      });
       const roles = rows.roles.filter((role) => !hidden.has(role.relationId)).map((role) => (hidden.has(role.targetId) ? { ...role, targetBlockId: null } : role));
       return { ...rows, entities, roles };
     },

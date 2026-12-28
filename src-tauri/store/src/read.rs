@@ -19,6 +19,8 @@ pub enum ReadRequest {
     GetEntities { ids: Vec<String> },
     QueryRelations { ids: Option<Vec<String>>, member_ids: Option<Vec<String>> },
     FollowNameLinks { ids: Vec<String>, known: Vec<String> },
+    ListViews {},
+    QueryBoard { view_id: String, depth: u32 },
 }
 
 impl From<ReadRequest> for Request {
@@ -27,6 +29,8 @@ impl From<ReadRequest> for Request {
             ReadRequest::GetEntities { ids } => Request::GetEntities { ids },
             ReadRequest::QueryRelations { ids, member_ids } => Request::QueryRelations { ids, member_ids },
             ReadRequest::FollowNameLinks { ids, known } => Request::FollowNameLinks { ids, known },
+            ReadRequest::ListViews {} => Request::ListViews {},
+            ReadRequest::QueryBoard { view_id, depth } => Request::QueryBoard { view_id, depth },
         }
     }
 }

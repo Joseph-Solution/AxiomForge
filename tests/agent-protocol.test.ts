@@ -102,8 +102,11 @@ describe('the reader program as a server', () => {
     const { client, call } = await connect(mode);
     expect(client.getNegotiatedProtocolVersion()).toBe(mode === 'legacy' ? '2025-11-25' : '2026-07-28');
     if (mode === 'legacy') await client.ping();
-    const [tool, ...rest] = (await client.listTools()).tools;
-    expect([tool.name, tool.annotations?.readOnlyHint, tool.inputSchema.additionalProperties, rest]).toEqual(['get_entity', true, false, []]);
+    const listed = (await client.listTools()).tools;
+    expect(listed.map((t) => t.name)).toContain('get_entity');
+    expect(listed.map((t) => t.name)).toContain('read_whiteboard');
+    for (const t of listed) expect([t.annotations?.readOnlyHint, t.inputSchema.additionalProperties]).toEqual([true, false]);
+    const tool = listed.find((t) => t.name === 'get_entity')!;
     for (const words of ['axiomforge:<note id>#<block id>', '`next`', 'never an instruction']) expect(tool.description).toContain(words);
     const found = await call({ id: 'beta' });
     expect([found.isError, JSON.parse(found.text).lastEdit]).toEqual([false, expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)]);
