@@ -24,10 +24,9 @@ export interface RankedSearchQuery {
 
 export interface RankedSearchResult {
   ids: string[];
+  sizes: number[];
   idfs: number[];
-  total: number;
   more: boolean;
-  incomplete: boolean;
 }
 
 export type ReadingStore = Pick<IGraphStore, 'getEntity' | 'getRelations' | 'getEntityRelations'> & {

@@ -45,8 +45,10 @@ const tools: Record<string, Tool> = {
   },
   search_graph: async (request) => {
     const answer = await searchGraph(store, request as SearchGraphRequest);
-    return (halvings) =>
-      halvings === 0 ? answer : { ...answer, hits: answer.hits.slice(0, Math.max(1, answer.hits.length >> halvings)) };
+    return (halvings) => {
+      const kept = halvings === 0 ? answer.hits : answer.hits.slice(0, Math.max(1, answer.hits.length >> halvings));
+      return kept.length < answer.hits.length ? { hits: kept, more: true as const } : answer;
+    };
   },
 };
 

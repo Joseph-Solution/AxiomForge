@@ -5,7 +5,7 @@
 //! is exactly the browser store's. They may return too many rows, never too few.
 //! See docs/architecture/data-model.md (Search indexes).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -137,18 +137,45 @@ impl Candidates {
 }
 
 const MAX_POSTINGS: usize = 20_000;
-const MAX_CANDIDATES: usize = 2_000;
-const MAX_TOTAL: usize = 1_000;
-const MAX_RETURNED: usize = 120;
+const MAX_RETURNED: usize = 1_000;
+
+/// Active notes and relations, excluding inline links.
+const ACTIVE_KIND: &str = "e.deleted_at IS NULL AND e.link_origin IS NOT 'inline' AND e.kind IN ('note', 'relation') AND (?1 IS NULL OR e.kind = ?1)";
+/// Excludes bare explicit links (untitled, empty-text, 2-slot whole source/target relations) from document count.
+const NOT_BARE_EXPLICIT: &str = "NOT (e.kind = 'relation' AND TRIM(COALESCE(e.title, ''), char(32,9,10,13)) = '' AND TRIM(e.plain_text, char(32,9,10,13)) = '' \
+    AND (SELECT COUNT(*) FROM relation_roles r WHERE r.relation_id = e.id) = 2 \
+    AND EXISTS (SELECT 1 FROM relation_roles r WHERE r.relation_id = e.id AND r.role_name = 'source' AND COALESCE(r.target_block_id, '') = '') \
+    AND EXISTS (SELECT 1 FROM relation_roles r WHERE r.relation_id = e.id AND r.role_name = 'target' AND COALESCE(r.target_block_id, '') = ''))";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RankedSearch {
     pub ids: Vec<String>,
+    pub sizes: Vec<usize>,
     pub idfs: Vec<f64>,
-    pub total: usize,
     pub more: bool,
-    pub incomplete: bool,
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() && !matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0x20000..=0x3ffff)
+}
+
+/// Phrase match requiring non-CJK word boundaries when the phrase starts or ends with a non-CJK letter/digit.
+fn has_phrase(haystack: &str, phrase: &str) -> bool {
+    let Some(first) = phrase.chars().next() else { return false };
+    let (need_left, need_right) = (is_word_char(first), phrase.chars().next_back().is_some_and(is_word_char));
+    if !need_left && !need_right { return haystack.contains(phrase); }
+    let mut from = 0;
+    while let Some(rel) = haystack[from..].find(phrase) {
+        let at = from + rel;
+        if (!need_left || !haystack[..at].chars().next_back().is_some_and(is_word_char))
+            && (!need_right || !haystack[at + phrase.len()..].chars().next().is_some_and(is_word_char))
+        {
+            return true;
+        }
+        from = at + first.len_utf8();
+    }
+    false
 }
 
 fn term_index_query(term: &str) -> Option<(bool, String)> {
@@ -165,72 +192,76 @@ fn term_index_query(term: &str) -> Option<(bool, String)> {
 /// (`ln((N + 2) / (df + 1))`), name matches count 2x text, and the whole query ranks ahead of scattered words.
 pub fn search_ranked(tx: &Connection, terms: &[String], phrase: Option<&str>, kind: Option<&str>, limit: usize) -> rusqlite::Result<RankedSearch> {
     if terms.is_empty() {
-        return Ok(RankedSearch { ids: Vec::new(), idfs: Vec::new(), total: 0, more: false, incomplete: false });
+        return Ok(RankedSearch { ids: Vec::new(), sizes: Vec::new(), idfs: Vec::new(), more: false });
     }
-    let total_docs = tx.query_row(
-        "SELECT COUNT(*) FROM entities WHERE deleted_at IS NULL AND link_origin IS NOT 'inline' AND (?1 IS NULL OR kind = ?1)",
-        params![kind],
-        |row| row.get::<_, i64>(0),
-    )?.max(0) as usize;
+    let eligible: HashSet<i64> = tx
+        .prepare_cached(&format!("SELECT e.rowid FROM entities e WHERE {ACTIVE_KIND} AND {NOT_BARE_EXPLICIT}"))?
+        .query_map(params![kind], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let total_docs = eligible.len();
+    if total_docs == 0 {
+        return Ok(RankedSearch { ids: Vec::new(), sizes: Vec::new(), idfs: Vec::new(), more: false });
+    }
 
-    let mut short_stmt = tx.prepare_cached("SELECT rowid FROM entity_search_short WHERE entity_search_short MATCH ?1 LIMIT ?2")?;
-    let mut long_stmt = tx.prepare_cached("SELECT rowid FROM entity_search WHERE entity_search MATCH ?1 LIMIT ?2")?;
-    let mut coarse: HashMap<i64, f64> = HashMap::new();
-    let mut idfs = Vec::with_capacity(terms.len());
-    let mut incomplete = false;
-    for term in terms {
+    let mut short_stmt = tx.prepare_cached("SELECT rowid FROM entity_search_short WHERE entity_search_short MATCH ?1")?;
+    let mut long_stmt = tx.prepare_cached("SELECT rowid FROM entity_search WHERE entity_search MATCH ?1")?;
+    let mut matched: HashMap<i64, u64> = HashMap::new();
+    let mut idfs = Vec::with_capacity(terms.len().min(64));
+    let mut cut = terms.len() > 64;
+    for (i, term) in terms.iter().take(64).enumerate() {
         let Some((is_short, query)) = term_index_query(term) else { idfs.push(0.0); continue; };
         let stmt = if is_short { &mut short_stmt } else { &mut long_stmt };
-        let rowids: Vec<i64> = stmt.query_map(params![query, (MAX_POSTINGS + 1) as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        incomplete |= rowids.len() > MAX_POSTINGS;
-        let df = rowids.len().min(MAX_POSTINGS);
-        let idf = ((total_docs.max(df) + 2) as f64 / (df + 1) as f64).ln();
-        idfs.push(idf);
-        for rowid in rowids.into_iter().take(MAX_POSTINGS) { *coarse.entry(rowid).or_insert(0.0) += idf; }
+        let mut rows = stmt.query(params![query])?;
+        let mut df = 0usize;
+        let bit = 1u64 << i;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get(0)?;
+            if !eligible.contains(&rowid) { continue; }
+            if df == MAX_POSTINGS { cut = true; break; }
+            df += 1;
+            *matched.entry(rowid).or_insert(0) |= bit;
+        }
+        idfs.push(((total_docs.max(df) + 2) as f64 / (df + 1) as f64).ln());
     }
-    if coarse.is_empty() {
-        return Ok(RankedSearch { ids: Vec::new(), idfs, total: 0, more: false, incomplete });
+    if matched.is_empty() {
+        return Ok(RankedSearch { ids: Vec::new(), sizes: Vec::new(), idfs, more: cut });
     }
-    let mut candidates: Vec<(i64, f64)> = coarse.into_iter().collect();
-    if candidates.len() > MAX_CANDIDATES {
-        incomplete = true;
-        candidates.select_nth_unstable_by(MAX_CANDIDATES, |a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-        candidates.truncate(MAX_CANDIDATES);
-    }
+    let mut candidates: Vec<(i64, u64)> = matched.into_iter().collect();
+    candidates.sort_unstable_by_key(|&(rowid, _)| rowid);
 
     let full_idf: f64 = idfs.iter().sum();
-    let mut row_stmt = tx.prepare_cached("SELECT id, kind, title, link_origin, updated_at, deleted_at, plain_text FROM entities WHERE rowid = ?1")?;
-    let mut scored: Vec<(f64, i64, String)> = Vec::new();
-    for (rowid, _) in candidates {
+    let mut row_stmt = tx.prepare_cached("SELECT id, title, updated_at, plain_text, octet_length(content) FROM entities WHERE rowid = ?1")?;
+    let mut scored: Vec<(f64, i64, String, usize)> = Vec::with_capacity(candidates.len());
+    for (rowid, mask) in candidates {
         let row = row_stmt.query_row(params![rowid], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?, r.get::<_, String>(6)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?.max(0) as usize))
         }).optional()?;
-        let Some((id, row_kind, title, origin, updated_at, deleted_at, plain_text)) = row else { continue };
-        if deleted_at.is_some() || origin.as_deref() == Some("inline") || kind.is_some_and(|k| k != row_kind) { continue; }
+        let Some((id, title, updated_at, plain_text, size)) = row else { continue };
         let name_lower = match title.as_deref().filter(|t| !crate::is_blank(t)) {
             Some(t) => t.to_lowercase(),
             None => crate::first_chars(plain_text.split('\n').next().unwrap_or("")).to_lowercase(),
         };
-        let text_lower = plain_text.to_lowercase();
         let mut score = 0.0;
-        for (term, &idf) in terms.iter().zip(&idfs) {
-            if term.is_empty() { continue; }
-            if name_lower.contains(term.as_str()) { score += 2.0 * idf; } else if text_lower.contains(term.as_str()) { score += idf; }
+        let mut bits = mask;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            score += if name_lower.contains(terms[i].as_str()) { 2.0 * idfs[i] } else { idfs[i] };
         }
-        if score == 0.0 { continue; }
         if let Some(p) = phrase {
-            if name_lower.contains(p) { score += 3.0 * full_idf; } else if text_lower.contains(p) { score += 2.0 * full_idf; }
+            if has_phrase(&name_lower, p) { score += 3.0 * full_idf; }
+            else if has_phrase(&plain_text.to_lowercase(), p) { score += 2.0 * full_idf; }
         }
-        scored.push((score, updated_at, id));
+        scored.push((score, updated_at, id, size));
     }
 
-    let more = scored.len() > MAX_TOTAL || incomplete;
-    let total = scored.len().min(MAX_TOTAL);
-    let cmp = |a: &(f64, i64, String), b: &(f64, i64, String)| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2));
     let take = limit.clamp(1, MAX_RETURNED).min(scored.len());
+    let more = cut || scored.len() > take;
+    let cmp = |a: &(f64, i64, String, usize), b: &(f64, i64, String, usize)| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2));
     if take < scored.len() { scored.select_nth_unstable_by(take, cmp); scored.truncate(take); }
     scored.sort_unstable_by(cmp);
-    Ok(RankedSearch { ids: scored.into_iter().map(|(_, _, id)| id).collect(), idfs, total, more, incomplete })
+    let (ids, sizes) = scored.into_iter().map(|(_, _, id, size)| (id, size)).unzip();
+    Ok(RankedSearch { ids, sizes, idfs, more })
 }
 
 #[cfg(test)]
@@ -267,28 +298,90 @@ mod tests {
     }
 
     #[test]
-    fn ranked_search_excludes_trash_and_inline_links_and_ranks_phrase_above_scattered() {
+    fn ranked_search_filters_eligibility_ranks_phrase_boundaries_and_matches_join_idf() {
         let mut conn = Connection::open_in_memory().unwrap();
         crate::schema::migrate(&mut conn).unwrap();
-        let add = |id: &str, kind: &str, title: Option<&str>, text: &str, origin: Option<&str>, deleted: Option<i64>| {
+        let add = |id: &str, kind: &str, title: Option<&str>, text: &str, origin: Option<&str>, deleted: Option<i64>, updated: i64| {
+            let content = format!(r#"{{"raw":"{text}"}}"#);
             conn.execute(
-                "INSERT INTO entities (id, kind, title, plain_text, link_origin, created_at, updated_at, deleted_at) VALUES (?1,?2,?3,?4,?5,1,1,?6)",
-                params![id, kind, title, text, origin, deleted],
+                "INSERT INTO entities (id, kind, title, content, plain_text, link_origin, created_at, updated_at, deleted_at) VALUES (?1,?2,?3,?4,?5,?6,1,?7,?8)",
+                params![id, kind, title, content, text, origin, updated, deleted],
             ).unwrap();
             let st = search_text(title, text);
             conn.execute("INSERT INTO entity_search (rowid, text) SELECT rowid, ?2 FROM entities WHERE id = ?1", params![id, st]).unwrap();
             conn.execute("INSERT INTO entity_search_short (rowid, terms) SELECT rowid, ?2 FROM entities WHERE id = ?1", params![id, short_terms(&st)]).unwrap();
         };
-        add("n1", "note", Some("Alpha"), "exact phrase here", None, None);
-        add("n2", "note", Some("Phrase exact"), "scattered words", None, None);
-        add("n3", "note", Some("Deleted"), "exact phrase here", None, Some(1));
-        add("r1", "relation", Some("Inline"), "exact phrase here", Some("inline"), None);
+        add("n1", "note", Some("Alpha"), "exact phrase here", None, None, 10);
+        add("n2", "note", Some("Phrase exact"), "scattered words", None, None, 10);
+        add("n3", "note", Some("Deleted"), "exact phrase here", None, Some(1), 10);
+        add("r1", "relation", Some("Inline"), "exact phrase here", Some("inline"), None, 10);
+        add("d1", "doc", Some("Payment reference"), "exact phrase here", None, None, 10);
+        // Bare explicit link: untitled, empty text, 2 whole source/target slots -> excluded from total_docs/IDF.
+        add("bare-exp", "relation", None, "", Some("explicit"), None, 10);
+        conn.execute("INSERT INTO relation_roles (id, relation_id, target_id, role_name) VALUES ('rr1','bare-exp','n1','source'),('rr2','bare-exp','n2','target')", []).unwrap();
+
         let res = search_ranked(&conn, &terms(&["exact", "phrase"]), Some("exact phrase"), None, 10).unwrap();
         assert_eq!(res.ids, ["n1", "n2"]);
-        assert_eq!((res.total, res.more, res.incomplete), (2, false, false));
+        assert!(!res.more);
+        assert_eq!(res.sizes, [r#"{"raw":"exact phrase here"}"#.len(), r#"{"raw":"scattered words"}"#.len()]);
+        // Doc kind is never returned unfiltered.
+        assert!(search_ranked(&conn, &terms(&["payment"]), None, None, 10).unwrap().ids.is_empty());
+
+        // IDF matches per-term SQL join over eligible rows (Trash, bare links, doc, kind excluded).
+        for i in 0..10 { add(&format!("card-{i}"), "note", None, "cardiology", None, None, 10); }
+        add("neb-note", "note", None, "nebula", None, None, 10);
+        for i in 0..20 { add(&format!("neb-rel-{i}"), "relation", None, "nebula", None, None, 10); }
+        for i in 0..5 { add(&format!("neb-trash-{i}"), "note", None, "nebula", None, Some(1), 10); }
+        let note_only = search_ranked(&conn, &terms(&["cardiology", "nebula"]), Some("cardiology nebula"), Some("note"), 20).unwrap();
+        assert_eq!(note_only.ids[0], "neb-note");
+        // Verify exact parity with a direct SQL join for total_docs and df.
+        let sql_n: usize = conn.query_row(&format!("SELECT COUNT(*) FROM entities e WHERE {ACTIVE_KIND} AND {NOT_BARE_EXPLICIT}"), params![Some("note")], |r| r.get::<_, i64>(0)).unwrap() as usize;
+        let sql_df = |term: &str| -> usize {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM entity_search f CROSS JOIN entities e ON e.rowid = f.rowid WHERE entity_search MATCH ?2 AND {ACTIVE_KIND} AND {NOT_BARE_EXPLICIT}"),
+                params![Some("note"), format!("\"{term}\"")],
+                |r| r.get::<_, i64>(0),
+            ).unwrap() as usize
+        };
+        let want_idfs = ["cardiology", "nebula"].map(|t| { let df = sql_df(t); ((sql_n.max(df) + 2) as f64 / (df + 1) as f64).ln() });
+        assert_eq!(note_only.idfs, want_idfs);
+
+        // Word-boundary phrase matching: "Plan B" does not match "Plan Basic", matches "Plan B" even after "Plan Basic".
+        add("pb-title", "note", Some("Plan Basic"), "overview", None, None, 20);
+        add("pb-body", "note", Some("Decision"), "We chose Plan B yesterday.", None, None, 10);
+        let pb = search_ranked(&conn, &terms(&["plan"]), Some("plan b"), None, 10).unwrap();
+        assert_eq!(pb.ids, ["pb-body", "pb-title"]);
+        assert!(has_phrase("plan basic; we chose plan b", "plan b"));
+        assert!(!has_phrase("plan basic", "plan b"));
+        assert!(has_phrase("使用api设计文档", "api设计"));
+        assert!(!has_phrase("myapi设计", "api设计"));
+
         // FTS5 special chars and quotes never error.
         for q in ["\"\"\"", "\"", "*", "^a:b", "(OR)"] {
             assert!(search_ranked(&conn, &terms(&[q]), None, None, 10).is_ok(), "{q}");
         }
+    }
+
+    #[test]
+    fn ranked_search_has_no_2000_candidate_cap_and_reports_more_when_cut() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&mut conn).unwrap();
+        let tx = conn.transaction().unwrap();
+        let mut ins = tx.prepare("INSERT INTO entities (id, kind, title, plain_text, created_at, updated_at) VALUES (?1,'note',?2,?3,1,?4)").unwrap();
+        let mut fts = tx.prepare("INSERT INTO entity_search (rowid, text) VALUES (?1,?2)").unwrap();
+        // Oldest note titled with the common word must still rank #1 among 2,100 newer body matches.
+        ins.execute(params!["titled", Some("commonword"), "body", 1]).unwrap();
+        fts.execute(params![tx.last_insert_rowid(), "commonword\nbody"]).unwrap();
+        for i in 0..2_100 {
+            ins.execute(params![format!("b-{i}"), Some("Other"), "holds commonword here", 10 + i as i64]).unwrap();
+            fts.execute(params![tx.last_insert_rowid(), "other\nholds commonword here"]).unwrap();
+        }
+        drop((ins, fts));
+        tx.commit().unwrap();
+
+        let res = search_ranked(&conn, &terms(&["commonword"]), None, None, 5).unwrap();
+        assert_eq!(res.ids.len(), 5);
+        assert_eq!(res.ids[0], "titled");
+        assert!(res.more);
     }
 }
