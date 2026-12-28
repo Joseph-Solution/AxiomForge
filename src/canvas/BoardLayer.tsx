@@ -181,8 +181,8 @@ const NodeView = memo(function NodeView({ node, active, pressed, asked, far, fon
         <button
           className="node-link"
           onClick={(e) => e.detail === 0 && actions.linkFrom(node, e.currentTarget)}
-          aria-label={`Link ${node.label} to another card`}
-          title="Drag onto a card to link to it"
+          aria-label={`Link ${node.label}: drag onto a card or a relation`}
+          title="Drag onto a card or a relation to link it"
         />
       )}
     </div>

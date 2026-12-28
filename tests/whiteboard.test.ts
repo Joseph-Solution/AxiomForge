@@ -121,6 +121,9 @@ describe('canvas rendering rules', () => {
       ].sort(),
     );
     expect(loops.map((l) => l.index).sort()).toEqual([0, 1]);
+    // Only the one made explicitly (the name upgrades it) can be deleted from its menu.
+    expect(loops.find((l) => l.relationId === first.id)!.deletable).toBeUndefined();
+    expect(loops.find((l) => l.relationId === second.id)!.deletable).toBe(true);
   });
 
   test('N-ary: an automatic hub once 2 members are placed, spokes to placed members, +N hidden', async () => {

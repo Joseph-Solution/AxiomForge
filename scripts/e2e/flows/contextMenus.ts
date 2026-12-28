@@ -628,7 +628,7 @@ export const contextMenusFlows: Flow[] = [
       await page.type('E2E Board link');
       await page.waitFor(`[...document.querySelectorAll('.edge-label.link')].some((e) => e.textContent.includes('E2E Board link'))`, 'the line’s title');
       await sleep(SAVE_MS);
-      await boardMenu(await lineAt(), 'Show in the Inspector|Open|Show as a hub card', 'a titled link');
+      await boardMenu(await lineAt(), 'Show in the Inspector|Open|Show as a hub card|Delete the link', 'a titled link');
       await pickItem(page, 'Show as a hub card');
       await page.waitFor(`[...document.querySelectorAll('.board-node.hub')].some((n) => n.textContent.includes('E2E Board link'))`, 'the hub');
       await menuOf('E2E Board link', 'Open|Show in the Inspector|Remove from the board|Delete the relation');

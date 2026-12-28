@@ -56,6 +56,10 @@ describe('relation display names in lists (decision #152)', () => {
     expect(resolved.get(unary.id)).toBe('Untitled Relation');
     expect(resolved.get(empty.id)).toBe('Untitled Relation');
     expect(resolved.get(noted.id)).toBe('My relation note');
+    // Board entities (without content) follow the same rule, including annotation first lines.
+    const boardRoles = (await store.getRelationRoles(noted.id)).map((r) => ({ ...r, target: r.target && { id: r.target.id, kind: r.target.kind, title: r.target.title, linkOrigin: r.target.linkOrigin, updatedAt: r.target.updatedAt, deletedAt: r.target.deletedAt, plainText: r.target.plainText } }));
+    expect(listRelationName({ kind: 'relation', plainText: 'My relation note\nsecond' }, boardRoles)).toBe('My relation note');
+    expect(listRelationName({ kind: 'relation', plainText: '' }, boardRoles)).toBe('Alpha → Beta');
 
     // Matches Trash naming for an untitled note and a trashed note.
     const emptyRel = (await store.getEntity(oneEmpty.id))!;

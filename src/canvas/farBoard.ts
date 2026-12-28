@@ -21,16 +21,55 @@ export function isFar(zoom: number, { nodes, edges, loops }: Board): boolean {
 /** Half the size of the dot on a line: what a press takes hold of, as on the elements. */
 const DOT_REACH = 9;
 
+/** Corner radius of a card or hub, shared with paintNode. */
+const nodeRadius = (node: BoardNode) => Math.min(node.shape === 'hub' ? node.h / 2 : 8, node.w / 2, node.h / 2);
+
+/** Whether `node`'s rounded shape covers `at` (strictly more than `inset` units inside when `inset > 0`). */
+function nodeCovers(node: BoardNode, at: Point, inset = 0): boolean {
+  const r = nodeRadius(node);
+  const d = Math.hypot(Math.max(Math.abs(at.x - node.x - node.w / 2) - node.w / 2 + r, 0), Math.max(Math.abs(at.y - node.y - node.h / 2) - node.h / 2 + r, 0));
+  return inset > 0 ? d < r - inset : d <= r;
+}
+
 /**
  * The id (`data-board-id`) of what is on top at a point of the board, in world coordinates: what the page would
  * find there if everything were an element. Cards and hubs lie over the labels, and the later over the earlier.
  */
 export function pieceAt({ nodes, loops, labels }: DrawnBoard, { x, y }: Point): string | null {
-  const node = nodes.findLast((n) => x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h);
+  const node = nodes.findLast((n) => nodeCovers(n, { x, y }));
   if (node) return node.id;
   const near = (at: Point) => Math.abs(at.x - x) <= DOT_REACH && Math.abs(at.y - y) <= DOT_REACH;
   const loop = loops.findLast((l) => near(loopGeometry(l.node, l.loop.index).label));
   return loop?.loop.id ?? labels.findLast(({ geometry }) => near(geometry.mid))?.edge.id ?? null;
+}
+
+const toSegment = (p: Point, a: Point, b: Point): { d: number; on: Point } => {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  const on = { x: a.x + dx * t, y: a.y + dy * t };
+  return { d: Math.hypot(p.x - on.x, p.y - on.y), on };
+};
+
+/** The id (`data-board-id`) of the nearest visible line or loop within `reach` (world units) of `at`, or null. */
+export function lineAt({ nodes, edges, loops }: DrawnBoard, at: Point, reach: number): string | null {
+  let [hit, best] = [null as string | null, reach];
+  const near = (...pts: Point[]) => pts.some((p) => p.x >= at.x - best) && pts.some((p) => p.x <= at.x + best) && pts.some((p) => p.y >= at.y - best) && pts.some((p) => p.y <= at.y + best);
+  const pick = (id: string, { d, on }: { d: number; on: Point }) => { if (d <= best && !nodes.some((n) => nodeCovers(n, on, 0.5))) [hit, best] = [id, d]; };
+  const curve = (id: string, prev: Point, point: (t: number, u: number) => Point) => {
+    for (let i = 1, next = prev; i <= 24; i++, prev = next) pick(id, toSegment(at, prev, (next = point(i / 24, 1 - i / 24))));
+  };
+  for (const { edge, geometry } of edges) {
+    const { start, end } = geometry;
+    if (edge.bend === 0) { if (near(start, end)) pick(edge.id, toSegment(at, start, end)); continue; }
+    const c = curveControl(geometry);
+    if (near(start, c, end)) curve(edge.id, start, (t, u) => ({ x: u * u * start.x + 2 * u * t * c.x + t * t * end.x, y: u * u * start.y + 2 * u * t * c.y + t * t * end.y }));
+  }
+  for (const { loop, node } of loops) {
+    const { start, out, back, end } = loopGeometry(node, loop.index).curve;
+    if (near(start, out, back, end)) curve(loop.id, start, (t, u) => ({ x: u * u * u * start.x + 3 * u * u * t * out.x + 3 * u * t * t * back.x + t * t * t * end.x, y: u * u * u * start.y + 3 * u * u * t * out.y + 3 * u * t * t * back.y + t * t * t * end.y }));
+  }
+  return hit;
 }
 
 /** Only these of what is drawn, as elements over the painted board. Their lines are painted. */
@@ -202,7 +241,7 @@ function paintNode(ctx: CanvasRenderingContext2D, node: BoardNode, detailed: boo
   }
   ctx.fillStyle = colours.surface; // the lines end at its border, and others may cross under it
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, hub ? h / 2 : 8);
+  ctx.roundRect(x, y, w, h, nodeRadius(node));
   ctx.fill();
   if (hub) {
     ctx.globalAlpha = 0.35;
