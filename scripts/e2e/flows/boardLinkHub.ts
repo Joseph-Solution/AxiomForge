@@ -85,12 +85,13 @@ const toast = (page: Page, text: string, what: string, selector = '.toast:not(.t
 const labelled = (page: Page, role: string) => page.evaluate<number>(`[...document.querySelectorAll('.edge-label')].filter((e) => e.textContent.trim() === ${JSON.stringify(role)}).length`);
 const middle = async (page: Page, selector: string) => centre(await rectOf(page, selector));
 
-/** Drags the handle of card `from` to a point, sees the hub marked there, and lets go. */
-async function join(page: Page, from: string, to: Point, hub: string): Promise<void> {
+/** Drags the handle of card `from` to a point, sees the hub marked there, and lets go, after `beforeUp`. */
+async function join(page: Page, from: string, to: Point, hub: string, beforeUp?: () => Promise<void>): Promise<void> {
   await pull(page, name(from), to);
   await eventually(() => marked(page), (now) => now === id(hub), (now) => `at ${JSON.stringify(to)} the marked card is ${now}, not the hub ${hub}`);
   const under = await page.evaluate<string | null>(`document.elementFromPoint(${to.x}, ${to.y})?.closest('[data-board-id]')?.dataset.boardId ?? null`);
   expect(under === id(hub), `the release for ${hub} would land on ${under}`);
+  await beforeUp?.();
   await up(page, to);
 }
 const onHub = (page: Page) => middle(page, node(HUB));
@@ -182,19 +183,26 @@ async function held({ page, platform }: Target, rows: Rows): Promise<void> {
   await sleep(300);
   expect((await status()) !== '', 'the join’s arrival ended a group made since');
   await page.press('Escape');
+  // The board's line to n4, by its slot's id.
+  const spoke = `[data-board-id="${(await storedSlots(page)).find((r) => r.relationId === id('hub') && r.targetId === id('n4'))!.id}"]`;
+  await page.waitFor(`!!document.querySelector('${spoke}')`, 'the line of the member that joined');
   await undo(page);
   await slotsAre(page, 'hub', BASE, 'its undo');
+  // The board has read the undo: no read of it is left to see the row written below.
+  await page.waitFor(`!document.querySelector('${spoke}')`, 'the line of the undone member gone');
 
-  // Trashed behind the board's back, so the hub is still drawn.
+  // Trashed behind the board's back once the hub is marked, so the drop is on a hub still drawn.
   const gone = rows.entities.find((e) => e.id === id('rest'))!;
   const rest = await slots(page, 'rest');
   const trashed = { ...gone, deletedAt: Date.now() };
-  await writeRows(page, { entities: [trashed], roles: [] });
-  await join(page, 'n4', await middle(page, node(HIDDEN)), 'rest');
+  await join(page, 'n4', await middle(page, node(HIDDEN)), 'rest', () => writeRows(page, { entities: [trashed], roles: [] }));
   await toast(page, 'That relation or note is no longer active, so nothing was added.', 'no sentence for a relation that has gone', '.toast-error span');
   expect((await slots(page, 'rest')).join() === rest.join(), 'a relation that has gone got a member');
   await writeRows(page, { entities: [gone], roles: [] });
-  await page.click('.toast-error button', 'Dismiss');
+  // Neither write told the app: read again, whatever the board saw between them.
+  await reload(page);
+  await showWhiteboard(page);
+  await page.waitFor(`!!document.querySelector('${node(HIDDEN)}')`, 'the hub put back');
 }
 
 /** An automatic hub stays automatic and moves; what lies on a hub counts as the hub. */
