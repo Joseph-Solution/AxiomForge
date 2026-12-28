@@ -8,6 +8,7 @@ import { desktopShellFlows } from './flows/desktopShell';
 import { durabilityAndEditorFlows } from './flows/durabilityAndEditor';
 import { editorCoreFlows } from './flows/editorCore';
 import { boardGroupFlows } from './flows/boardGroup';
+import { boardLinkDeleteFlows } from './flows/boardLinkDelete';
 import { boardLinkToFlows } from './flows/boardLinkTo';
 import { boardLinkDragFlows } from './flows/boardLinkDrag';
 import { boardLinkHubFlows } from './flows/boardLinkHub';
@@ -52,6 +53,7 @@ export const flows: Flow[] = [
   ...boardLinkToFlows,
   ...boardLinkDragFlows,
   ...boardLinkHubFlows,
+  ...boardLinkDeleteFlows,
   ...typedAheadFlows,
   ...durabilityAndEditorFlows,
   ...listSearchFoldersFlows,

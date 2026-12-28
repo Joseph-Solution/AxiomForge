@@ -36,6 +36,7 @@ import {
   type CreateNoteInput,
   type CreateRelationInput,
   type DeleteEntitiesOptions,
+  type DeleteEntityOptions,
   type DrawnLinkResult,
   type EntityRelationsResult,
   type FolderMove,
@@ -64,7 +65,6 @@ import {
   type SaveContentResult,
   type SetPinnedOptions,
   type StagedEdit,
-  type StateCheck,
   type SummaryText,
   type SwapMemberInput,
   type SwapMemberOptions,
@@ -472,9 +472,10 @@ export class GraphStore implements IGraphStore {
 
   // ---------------------------------------------------------------- delete / restore / trash
 
-  async deleteEntity(id: string, options: StateCheck = {}): Promise<void> {
+  async deleteEntity(id: string, options: DeleteEntityOptions = {}): Promise<void> {
     await this.write(async (tx) => {
       await checkState(tx, [id], options);
+      if (options.slots !== undefined && (await rolesOf(tx, id)).length !== options.slots) throw new StateChangedError([id]);
       await softDeleteCascade(tx, id, 'user', this.now());
     });
   }

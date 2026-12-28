@@ -5,7 +5,7 @@ import { CTRL, sleep, type Page } from '../cdp';
 import type { Target } from '../targets';
 import { bring, onLargeBoard, PAINTED, TWO, middleOf, zoomTo } from './farBoard';
 import { redo, undo } from './boardGroup';
-import { centre, handleAt, marked, move, pull, rectOf, settled, up } from './boardLinkDrag';
+import { centre, handleAt, inspected as linkName, marked, move, pull, rectOf, settled, up } from './boardLinkDrag';
 import { click, grouped, node, placeOf, select } from './boardSelect';
 import { BOTH, WRITE_FAILED, eventually, expect, holdWrites, reload, showEditor, showWhiteboard, writeRows, type Flow } from './helpers';
 
@@ -22,6 +22,8 @@ const [HUB, AUTO, HIDDEN, FAR] = [name('hub'), name('auto'), name('rest'), name(
 const CARDS: Record<string, Point> = {
   n1: at(0, 0), n2: at(260, 0), n3: at(0, 100), n4: at(260, 100),
   m1: at(0, 450), m2: at(260, 450), m3: at(130, 580),
+  // On the large board, under the top left corner of the hub `far`.
+  corner: { x: TWO.at.x + 240, y: TWO.at.y - 50 },
 };
 /** Members that are not on the board: the hub `rest` says "+2 hidden". */
 const OFF_BOARD = ['x1', 'x2'];
@@ -34,7 +36,7 @@ const RELATIONS: Array<{ key: string; pos?: Point; members: Array<[string, strin
 ];
 const BASE = ['m1:cause', 'm2:effect'];
 
-/** Every stored slot of the fixture's relations, those with generated ids too. */
+/** Every stored slot of a relation with a fixture's member, those with generated ids too. */
 const storedSlots = (page: Page) =>
   page.evaluate<Array<{ id: string; relationId: string; targetId: string; roleName: string; sortOrder: number }>>(`(async () => {
     let roles;
@@ -49,7 +51,8 @@ const storedSlots = (page: Page) =>
       roles = await new Promise((resolve, reject) => { read.onsuccess = () => resolve(read.result); read.onerror = () => reject(read.error); });
       db.close();
     }
-    return roles.filter((r) => r.relationId.startsWith('e2e-f104-'));
+    const ours = new Set(roles.filter((r) => r.targetId.startsWith('e2e-f104-')).map((r) => r.relationId));
+    return roles.filter((r) => ours.has(r.relationId));
   })()`);
 /** The stored slots of a relation, as "member:role" in their order. */
 const slots = async (page: Page, key: string) =>
@@ -241,17 +244,22 @@ async function others({ page }: Target): Promise<void> {
 async function painted({ page }: Target): Promise<void> {
   const between = { x: TWO.at.x + 260, y: TWO.at.y + 30 };
   await bring(page, between);
-  await zoomTo(page, 0.4, between);
-  const source = await middleOf(page, TWO.at);
-  await page.mouse('mouseMoved', source, { button: 'none' });
-  await page.waitFor(`!!document.querySelector('.board-node[aria-label="${TWO.name}"] .node-link')`, 'the source has no handle');
-  await handleAt(page, TWO.name);
-  await pull(page, TWO.name, { x: source.x + 20, y: source.y + 60 });
-  await zoomTo(page, 0.34, between);
-  await page.waitFor(PAINTED, 'the board is not painted below 35%');
-  // middleOf is of a card: a hub is 160 × 44 to a card's 200 × 76.
-  const goal = await middleOf(page, { x: TWO.at.x + 420 - 20, y: TWO.at.y - 16 });
-  await move(page, goal);
+  /** Takes the handle of the card `TWO` to a place of the board, which is painted when it gets there. */
+  const takeTo = async (place: Point) => {
+    await zoomTo(page, 0.4, between);
+    const source = await middleOf(page, TWO.at);
+    await page.mouse('mouseMoved', source, { button: 'none' });
+    await page.waitFor(`!!document.querySelector('.board-node[aria-label="${TWO.name}"] .node-link')`, 'the source has no handle');
+    await handleAt(page, TWO.name);
+    await pull(page, TWO.name, { x: source.x + 20, y: source.y + 60 });
+    await zoomTo(page, 0.34, between);
+    await page.waitFor(PAINTED, 'the board is not painted below 35%');
+    // middleOf is of a card: it gives the place 100 right of and 38 below the one asked for.
+    const goal = await middleOf(page, { x: place.x - 100, y: place.y - 38 });
+    await move(page, goal);
+    return goal;
+  };
+  const goal = await takeTo({ x: TWO.at.x + 500, y: TWO.at.y + 22 }); // the middle of the hub
   await eventually(() => marked(page), (now) => now === id('far'), (now) => `on the painted board the marked card is ${now}, not the hub`);
   expect((await page.count(node(FAR))) === 0 || (await page.evaluate<boolean>(PAINTED)), 'the board is not painted');
   await up(page, goal);
@@ -259,6 +267,15 @@ async function painted({ page }: Target): Promise<void> {
   await shows(page, FAR, 'a drop on a painted hub');
   await undo(page);
   await slotsAre(page, 'far', ['m1:member', 'm2:member'], 'its undo');
+
+  // Just inside the hub's box, outside its round end: the card seen there takes the drop.
+  const corner = await takeTo({ x: TWO.at.x + 423, y: TWO.at.y + 3 });
+  await eventually(() => marked(page), (now) => now === id('corner'), (now) => `in the hub's empty corner the marked card is ${now}`);
+  await up(page, corner);
+  const linked = `${TWO.name} → ${name('corner')}`;
+  await eventually(() => linkName(page), (now) => now === linked, (now) => `the Inspector names "${now}", not ${linked}`);
+  expect((await slots(page, 'far')).join() === 'm1:member,m2:member', 'a drop beside the hub joined it');
+  await undo(page);
 }
 
 export const boardLinkHubFlows: Flow[] = [
@@ -286,7 +303,9 @@ export const boardLinkHubFlows: Flow[] = [
       } finally {
         await reload(page); // lets go of writes a failed check left held
         await showEditor(page);
-        await writeRows(page, { ...rows, roles: await storedSlots(page) }, true);
+        const roles = await storedSlots(page);
+        const made = roles.map((r) => ({ id: r.relationId })); // the link drawn on the painted board too
+        await writeRows(page, { ...rows, entities: [...rows.entities, ...made], roles }, true);
         await reload(page);
       }
     },

@@ -147,7 +147,9 @@ describe('the menus of the whiteboard', () => {
 
   test('a line, and the board itself', () => {
     expect(labels(lineMenu(false))).toEqual(['Show in the Inspector', 'Open']);
-    expect(labels(lineMenu(true)).at(-1)).toBe('Show as a hub card');
+    expect(labels(lineMenu(true))).toEqual(['Show in the Inspector', 'Open', 'Show as a hub card', 'Delete the link']);
+    expect(labels(lineMenu(false, true))).toEqual(['Show in the Inspector', 'Open', 'Delete the link']); // a link to itself
+    expect(lineMenu(true).at(-1)).toMatchObject({ danger: true, separated: true });
     expect(spaceMenu(true).map(({ label, disabled }) => [label, !!disabled])).toEqual([['New note here', false], ['Add the selected note here', false], ['Fit', false], ['Zoom to 100%', false]]);
     expect(spaceMenu(false).map(({ disabled }) => !!disabled)).toEqual([false, true, false, false]); // a new note needs nothing selected
   });
